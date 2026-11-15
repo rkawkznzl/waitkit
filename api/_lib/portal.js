@@ -71,11 +71,11 @@ export async function callPortal(base, params) {
 
   let res;
   try {
-    res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    res = await fetch(url, { signal: AbortSignal.timeout(15000) });
   } catch (e) {
     const timeout = e?.name === 'TimeoutError';
     throw new ApiError(timeout ? 'TIMEOUT' : 'NETWORK',
-      timeout ? '제공기관 서버가 10초 안에 응답하지 않았어요.' : '제공기관 서버에 연결하지 못했어요.',
+      timeout ? '제공기관 서버가 15초 안에 응답하지 않았어요.' : '제공기관 서버에 연결하지 못했어요.',
       scrub(e?.message));
   }
 
