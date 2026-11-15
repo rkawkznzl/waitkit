@@ -55,6 +55,7 @@ waitkit/
    ```
 3. `웨잇킷 개발 서버: http://localhost:3000` 이 보이면 브라우저에서 **http://localhost:3000** 을 열어요.
 4. 끌 때는 터미널에서 `Ctrl + C`.
+5. `api/` 폴더의 코드를 고쳤다면 `Ctrl + C` 로 껐다가 3번 명령으로 다시 켜 주세요. (화면 파일 `index.html`·`css`·`js` 는 새로고침만 하면 돼요.)
 
 키가 잘 동작하는지 궁금하면 **http://localhost:3000/api/check** 를 열어 보세요. 각 API마다 `"ok": true` 면 정상이에요.
 

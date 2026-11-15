@@ -18,43 +18,56 @@ export function weatherText(sky, pty) {
   return null;
 }
 
-function intensity(mm) {
+// 기상청 시간당 강수 강도: 3mm 미만 약함 / 3~15mm 보통 / 15~30mm 강함 / 30mm 이상 매우 강함
+export function intensity(mm) {
   if (mm < 3) return '약함';
   if (mm < 15) return '보통';
-  return '강함';
+  if (mm < 30) return '강함';
+  return '매우 강함';
 }
 
+// "30.0" → "30", "2.5" → "2.5" (원본 숫자 글자에서 끝의 .0 만 뗀다)
+const plain = (s) => s.replace(/\.0+$/, '');
+
 /**
- * 강수량(PCP) 문자열 해석
- * "강수없음" / "1mm 미만" / "2.0mm" / "30.0~50.0mm" / "50.0mm 이상"
+ * 강수량(PCP) — API 원본 글자 기준으로 해석한다. 원본에 없는 숫자를 만들지 않는다.
+ *   "강수없음" / "0"     → 강수없음
+ *   "1mm 미만"           → "1mm 미만" (약함)
+ *   "2.0mm" / "3.3"      → 원본 숫자 그대로 + mm (강도는 그 값으로)
+ *   "30.0~50.0mm"        → "30mm 이상" (하한으로 강도)
+ *   "50.0mm 이상"        → "50mm 이상" (하한으로 강도)
+ * order 는 '가장 많은 시간'을 고를 때만 쓰는 내부 순위이고 화면에 표시하지 않는다.
  */
 export function parsePcp(raw) {
   if (raw === undefined || raw === null || raw === '') return null;
   const s = String(raw).trim();
-  if (s === '강수없음' || s === '0') return { raw: s, text: '강수없음', mm: 0, range: false, intensity: null };
-  if (/미만/.test(s)) return { raw: s, text: s, mm: null, range: false, intensity: '약함' };
+  const dry = { raw: s, text: '강수없음', wet: false, range: false, intensity: null, order: 0 };
+  if (s === '강수없음' || /^0+(\.0+)?$/.test(s)) return dry;
+
+  const under = s.match(/^([\d.]+)\s*mm\s*미만$/);
+  if (under) return { raw: s, text: s, wet: true, range: false, intensity: intensity(Number(under[1]) - 1e-9), order: Number(under[1]) - 1e-6 };
+
   const range = s.match(/^([\d.]+)\s*~\s*([\d.]+)\s*mm$/);
-  if (range) {
-    const low = Number(range[1]);
-    return { raw: s, text: `${trimNum(low)}mm 이상`, mm: low, range: true, intensity: intensity(low) };
-  }
+  if (range) return { raw: s, text: `${plain(range[1])}mm 이상`, wet: true, range: true, intensity: intensity(Number(range[1])), order: Number(range[1]) };
+
   const over = s.match(/^([\d.]+)\s*mm\s*이상$/);
-  if (over) {
-    const low = Number(over[1]);
-    return { raw: s, text: `${trimNum(low)}mm 이상`, mm: low, range: true, intensity: intensity(low) };
-  }
-  // "2.0mm" 또는 단위 없이 "3.3" 으로 오는 경우
+  if (over) return { raw: s, text: `${plain(over[1])}mm 이상`, wet: true, range: true, intensity: intensity(Number(over[1])), order: Number(over[1]) };
+
+  // "2.0mm" 또는 단위 없이 "3.3" 으로 오는 경우: 원본 숫자 글자를 그대로 쓴다
   const exact = s.match(/^([\d.]+)\s*(mm)?$/);
-  if (exact) {
-    const mm = Number(exact[1]);
-    if (mm === 0) return { raw: s, text: '강수없음', mm: 0, range: false, intensity: null };
-    return { raw: s, text: `${exact[1]}mm`, mm, range: false, intensity: null };
-  }
-  return { raw: s, text: s, mm: null, range: false, intensity: null };
+  if (exact) return { raw: s, text: `${exact[1]}mm`, wet: true, range: false, intensity: intensity(Number(exact[1])), order: Number(exact[1]) };
+
+  // 알 수 없는 형식: 원본 글자 그대로, 강도는 표시하지 않음
+  return { raw: s, text: s, wet: true, range: false, intensity: null, order: 0 };
 }
 
-function trimNum(n) {
-  return Number.isInteger(n) ? String(n) : String(n);
+// 강수 종류: PTY 기준. PTY 가 0 인데 강수량이 있으면 '비'
+export function precipKind(pty, pcp) {
+  if (['3', '7'].includes(pty)) return '눈';
+  if (['2', '6'].includes(pty)) return '비/눈';
+  if (['1', '4', '5'].includes(pty)) return '비';
+  if (pcp?.wet) return '비';
+  return null;
 }
 
 /**

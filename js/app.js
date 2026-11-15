@@ -136,22 +136,39 @@ function arrivalBox(hourly) {
 function shortageNote(rows) {
   return rows.length < HOURS_TO_SHOW ? `<div class="muted">그날 예보는 ${esc(rows.at(-1)?.time || '')}까지라 ${rows.length}시간만 보여 줘요.</div>` : '';
 }
+// 강수량: 서버가 원본 글자 기준으로 만든 표시 글자 + 기상청 강도
 function pcpText(p) {
   if (!p) return '없음';
-  return p.intensity && p.range ? `${p.text} (${p.intensity})` : p.text;
+  return p.intensity ? `${p.text} (${p.intensity})` : p.text;
 }
-// 이어지는 시간을 묶어 "13:00~17:00" 처럼
-function rainHours(hourly) {
-  const rainy = hourly.filter((h) => h.pty && h.pty !== '0');
-  if (!rainy.length) return null;
+// 강수 종류: PTY≠0 이거나 강수량이 있으면 '비'/'눈'/'비/눈'
+function precipOf(h) {
+  if (h.precip !== undefined) return h.precip;
+  return h.pty && h.pty !== '0' ? h.weather : null; // 예전에 저장된 응답 대비
+}
+// 이어지는 같은 종류의 시간을 묶는다 → { label: '비 있음', detail: '13:00~17:00' }
+function precipSummary(hourly) {
+  const wet = hourly.filter((h) => precipOf(h));
+  if (!wet.length) return null;
   const groups = [];
-  for (const h of rainy) {
+  for (const h of wet) {
     const last = groups.at(-1);
     const hr = Number(h.time.slice(0, 2));
-    if (last && hr === last.end + 1) last.end = hr; else groups.push({ start: hr, end: hr, kind: h.weather });
+    const kind = precipOf(h);
+    if (last && hr === last.end + 1 && kind === last.kind) last.end = hr; else groups.push({ start: hr, end: hr, kind });
   }
   const p = (n) => `${String(n).padStart(2, '0')}:00`;
-  return groups.map((g) => (g.start === g.end ? p(g.start) : `${p(g.start)}~${p(g.end)}`)).join(', ');
+  const span = (g) => (g.start === g.end ? p(g.start) : `${p(g.start)}~${p(g.end)}`);
+  const kinds = [...new Set(groups.map((g) => g.kind))];
+  if (kinds.length === 1 && kinds[0] !== '비/눈') return { label: `${kinds[0]} 있음`, detail: groups.map(span).join(', ') };
+  // 비와 눈이 섞이면 제목은 '비·눈 있음', 시간별 종류는 괄호 안에
+  return { label: '비·눈 있음', detail: groups.map((g) => `${span(g)} ${g.kind}`).join(', ') };
+}
+// 가장 많은 시간의 강수량(원본 글자 그대로). 비교에는 서버가 준 내부 순위(order)만 쓴다
+function maxPcp(hourly) {
+  const wet = hourly.map((h) => h.pcp).filter((p) => p && (p.wet ?? p.mm > 0));
+  if (!wet.length) return null;
+  return wet.reduce((a, b) => ((b.order ?? b.mm ?? 0) > (a.order ?? a.mm ?? 0) ? b : a));
 }
 
 // ---------- 3번: 메인 ----------
@@ -185,16 +202,16 @@ function page3() {
   const refTime = state.arrival || ev.openTime || '12:00';
   const ref = d.hourly.find((h) => h.time === refTime) || d.hourly.find((h) => h.time >= refTime) || d.hourly[0];
   const pops = d.hourly.map((h) => h.pop).filter((v) => v !== null);
-  const pcps = d.hourly.map((h) => h.pcp).filter((p) => p && p.mm !== null && p.mm > 0).sort((a, b) => b.mm - a.mm);
-  const rain = rainHours(d.hourly);
+  const topPcp = maxPcp(d.hourly);
+  const rain = precipSummary(d.hourly);
   html += `<div class="box">
       <div class="label">${esc(fmtDate(d.date))} 날씨 요약</div>
       <div class="strong">${esc(orNone(ref?.tmp, '°C'))} · ${esc(ref?.weather || '없음')}</div>
       <div class="muted">${esc(ref?.time || '')} 기준</div>
       <div>최고 ${esc(orNone(d.daily.tmx, '°C'))} / 최저 ${esc(orNone(d.daily.tmn, '°C'))}</div>
-      <div>비 ${rain ? `있음 (${esc(rain)})` : '없음'}</div>
+      <div>${rain ? `${esc(rain.label)} (${esc(rain.detail)})` : '비·눈 없음'}</div>
       <div>최대 강수확률 ${pops.length ? `${Math.max(...pops)}%` : '없음'}</div>
-      <div>최대 시간당 강수량 ${pcps.length ? esc(pcpText(pcps[0])) : '강수없음'}</div>
+      <div>최대 시간당 강수량 ${topPcp ? esc(pcpText(topPcp)) : '강수없음'}</div>
       <div class="muted">${esc(d.source)} · ${esc(d.issuedAt)} 발표</div>
       ${staleNote(r, d.issuedAt)}
     </div>`;
@@ -209,6 +226,7 @@ function page3() {
           ${rows.map((h) => `<div class="tr"><span>${esc(h.time)}</span><span>${esc(orNone(h.tmp, '°'))}</span><span>${esc(h.weather || '없음')}</span><span>${esc(orNone(h.pop, '%'))}</span><span>${esc(pcpText(h.pcp))}</span></div>`).join('')}
         </div>
         ${shortageNote(rows)}
+        <div class="muted">강도: 기상청 시간당 강수량 기준 3mm 미만 약함 · 3~15mm 보통 · 15~30mm 강함 · 30mm 이상 매우 강함</div>
       </div>`;
   }
   return html;

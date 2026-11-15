@@ -90,7 +90,7 @@ select { appearance: auto; cursor: pointer; }
 .table { display: grid; row-gap: 4px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .table .tr { display: grid; column-gap: 6px; }
 .table .th { color: var(--gray-3); font-size: 12px; }
-.cols-5 .tr { grid-template-columns: 40px 36px 1fr 34px 1.3fr; }
+.cols-5 .tr { grid-template-columns: 38px 30px 1fr 32px 1.6fr; }
 .cols-4 .tr { grid-template-columns: 40px 1fr 1fr 1.2fr; }
 
 /* 하단 내비 */

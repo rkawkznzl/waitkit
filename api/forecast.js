@@ -3,7 +3,7 @@
 // - 4~10일 뒤: 기상청 중기예보(하루 단위 최저·최고 기온, 강수확률)
 import { callPortal, itemsOf, sendJson, errorPayload, queryOf, ApiError } from './_lib/portal.js';
 import { baseCandidates, daysFromToday, parseDate, ymd, kstNow } from './_lib/time.js';
-import { num, weatherText, parsePcp, feelsLike } from './_lib/weather.js';
+import { num, weatherText, parsePcp, precipKind, feelsLike } from './_lib/weather.js';
 
 // KINTEX(위도 37.6688, 경도 126.7454) → 기상청 격자. api/_lib/time.js 의 latLonToGrid 로 계산해 확인한 값.
 export const GRID = { nx: 56, ny: 129 };
@@ -68,6 +68,7 @@ async function shortForecast(date) {
     const hourly = times.map((t) => {
       const c = byTime[t];
       const tmp = num(c.TMP), wsd = num(c.WSD), reh = num(c.REH);
+      const pcp = parsePcp(c.PCP);
       return {
         time: `${t.slice(0, 2)}:${t.slice(2, 4)}`,
         tmp,
@@ -75,7 +76,8 @@ async function shortForecast(date) {
         pty: c.PTY ?? null,
         weather: weatherText(c.SKY, c.PTY),
         pop: num(c.POP),
-        pcp: parsePcp(c.PCP),
+        pcp,
+        precip: precipKind(c.PTY, pcp), // '비' | '눈' | '비/눈' | null (PTY≠0 이거나 강수량이 있을 때)
         reh,
         wsd,
         feels: feelsLike(month, tmp, wsd, reh),
