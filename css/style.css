@@ -1,0 +1,112 @@
+/* 웨잇킷 임시 디자인
+   규칙: 블랙·화이트·그레이만 / 모든 컴포넌트는 1px 테두리 + 안쪽 여백 좌우 20px·상하 12px / 장식 없음, 텍스트만 */
+
+:root {
+  --black: #000;
+  --white: #fff;
+  --gray-1: #f2f2f2;
+  --gray-2: #c8c8c8;
+  --gray-3: #6b6b6b;
+  --pad-y: 12px;
+  --pad-x: 20px;
+  --gap: 12px;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body { height: 100%; }
+body {
+  background: var(--gray-1);
+  color: var(--black);
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* 컴퓨터: 360×800 휴대폰 틀 */
+.phone {
+  width: 360px;
+  height: 800px;
+  background: var(--white);
+  border: 1px solid var(--black);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 휴대폰: 전체 화면 */
+@media (max-width: 500px) {
+  body { display: block; background: var(--white); }
+  .phone { width: 100%; height: 100dvh; border: 0; }
+}
+
+/* 좌우 스와이프: scroll-snap */
+.pages {
+  flex: 1;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+}
+.pages::-webkit-scrollbar { display: none; }
+
+.page {
+  flex: 0 0 100%;
+  scroll-snap-align: start;
+  overflow-y: auto;
+  padding: var(--pad-y) var(--pad-x);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+
+.page-title { font-size: 18px; font-weight: 700; }
+
+/* 컴포넌트 공통 */
+.box, .btn, select {
+  border: 1px solid var(--black);
+  padding: var(--pad-y) var(--pad-x);
+  background: var(--white);
+  color: var(--black);
+  font: inherit;
+  width: 100%;
+  text-align: left;
+}
+.btn { cursor: pointer; }
+.btn.is-selected { background: var(--black); color: var(--white); }
+.btn.is-selected .muted { color: var(--gray-2); }
+select { appearance: auto; cursor: pointer; }
+
+.label { font-size: 12px; color: var(--gray-3); }
+.muted { color: var(--gray-3); font-size: 12px; }
+.strong { font-size: 16px; font-weight: 700; }
+.row { display: flex; justify-content: space-between; gap: 8px; }
+
+/* 시간별 표 */
+.table { display: grid; row-gap: 4px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.table .tr { display: grid; column-gap: 6px; }
+.table .th { color: var(--gray-3); font-size: 12px; }
+.cols-5 .tr { grid-template-columns: 40px 36px 1fr 34px 1.3fr; }
+.cols-4 .tr { grid-template-columns: 40px 1fr 1fr 1.2fr; }
+
+/* 하단 내비 */
+.nav {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid var(--black);
+  padding: var(--pad-y) var(--pad-x);
+  background: var(--white);
+}
+.nav button {
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--gray-3);
+  cursor: pointer;
+}
+.nav button.is-active { color: var(--black); font-weight: 700; }
