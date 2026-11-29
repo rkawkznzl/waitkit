@@ -124,3 +124,13 @@ input[type="text"] { flex: 1; min-width: 0; }
 .leave { color: var(--gray-3); border-color: var(--gray-2); }
 .leave-item { font-size: 12px; padding: 2px 0; }
 .leave-item .why { display: block; font-size: 11px; }
+
+/* 5번 후기: 선택 보기 */
+.opts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.opt { border: 1px solid var(--black); background: var(--white); color: var(--black); font: inherit; font-size: 13px; padding: 6px 12px; cursor: pointer; }
+.opt.on { background: var(--black); color: var(--white); }
+.btn:disabled { border-color: var(--gray-2); color: var(--gray-2); cursor: not-allowed; }
+/* 내 기록 */
+.rec-head { border: 0; background: none; font: inherit; color: inherit; text-align: left; width: 100%; padding: 0; cursor: pointer; }
+.rec-body { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--gray-2); display: grid; gap: 4px; }
+.rec-qa { display: grid; }

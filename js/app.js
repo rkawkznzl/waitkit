@@ -1,5 +1,6 @@
 // 웨잇킷 화면 코드 — 브라우저는 /api/... 만 부르고, 인증키는 전혀 다루지 않는다.
 import { EVENTS } from '../data/events.js';
+import { QUESTIONS, MISSED_TO_CHECKLIST, INFO_FROM_REVIEW } from '../data/review.js';
 import {
   GROUP_TITLES, WEATHER_HOURS_WITHOUT_OPEN, WEATHER_RULES, WAIT_RULES, KIND_LABELS, KIND_ITEMS, COMMON_ITEMS,
   ITEM_NOTES, LEAVE_RULES, ITEM_LEVELS, COMMON_WHY,
@@ -23,6 +24,12 @@ const state = {
   air: null,
   loading: false,
   notice: null,   // 메인에 한 번 보여 줄 안내(예: 끝난 행사 선택 해제)
+  // 5번 후기
+  reviewEventId: null, // 후기를 쓸 행사
+  draft: null,         // { eventId, answers, editing }
+  openReview: null,    // 내 기록에서 펼친 후기 id
+  confirmDelete: null, // 삭제 확인 중인 후기 id
+  reviewMsg: null,     // 저장 안내
 };
 
 // ---------- 날짜 도우미(한국 시간) ----------
@@ -187,6 +194,8 @@ function eventBox(ev) {
     <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}</span><span>${esc(dLabel(ev))}</span></div>
     <div>${esc(eventDateRange(ev))}</div>
     <div class="muted">${esc(ev.venue || '장소 미정')} · 개장 ${esc(ev.openTime || '미정')}</div>
+    ${reviewInfoLines(ev).map((l) => `<div class="muted">${esc(l)}</div>`).join('')}
+    ${lastReviewLine(ev) ? `<div style="margin-top:4px">${esc(lastReviewLine(ev))}</div>` : ''}
   </div>
   <button type="button" class="btn" data-go="4">행사 바꾸기</button>`;
 }
@@ -448,16 +457,23 @@ function buildChecklist(ev) {
   const gh = group('history');
   const past = reviews().filter((r) => r.series === ev.series);
   for (const r of past) {
-    for (const item of r.answers?.missed || []) {
-      add(gh, item, `${r.eventName} 후기: 없어서 아쉬웠음`);
-      entry(item).fromHistory = true;
+    for (const label of r.answers?.missed || []) {
+      // 연결표로 체크리스트 항목 이름으로 바꾼다(없으면 보기 글자 그대로)
+      for (const item of missedToItems(label, ev.kind)) {
+        add(gh, item, `${r.eventName} 후기: '${label}' 아쉬웠음`);
+        entry(item).fromHistory = true;
+      }
     }
   }
+  // '괜히 챙겨서 짐이 된 것'에 해당하는 항목엔 작은 표시(지우지는 않음)
+  const burden = new Set(past.flatMap((r) => r.answers?.burden || []).map((t) => levelOf(t).key));
   if (!gh.items.length) gh.reason = past.length ? '지난 후기에 아쉬웠던 것이 없어요.' : '같은 시리즈의 지난 후기가 없어요.';
 
   // 직접 추가
   const gc = group('custom');
   for (const item of checkData(ev).custom) add(gc, item, '');
+
+  for (const [key, e] of seen) if (burden.has(key)) e.burden = true;
 
   // 설문에서 많이 아쉬워한 물건은 이유 뒤에 한 줄 덧붙임
   for (const e of seen.values()) {
@@ -621,7 +637,8 @@ function page4() {
   const info = (ev) => `
         <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}</span><span>${esc(dLabel(ev))}</span></div>
         <div>${esc(eventDateRange(ev))}</div>
-        <div class="muted">${esc(ev.venue || '장소 미정')} · 개장 ${esc(ev.openTime || '미정')} · 주최 ${esc(ev.host || '미정')}</div>`;
+        <div class="muted">${esc(ev.venue || '장소 미정')} · 개장 ${esc(ev.openTime || '미정')} · 주최 ${esc(ev.host || '미정')}</div>
+        ${reviewInfoLines(ev).map((l) => `<div class="muted">${esc(l)}</div>`).join('')}`;
 
   // 다가오는 행사(진행 중 포함): 시작일 순
   const upcoming = EVENTS.filter((ev) => !isPast(ev)).sort((a, b) => a.startDate.localeCompare(b.startDate));
@@ -634,11 +651,16 @@ function page4() {
       </button>`;
   }
 
-  // 지난 행사: 최근에 끝난 순 (후기 쓰기는 5번 화면 작업 때 연결)
+  // 지난 행사: 최근에 끝난 순. 누르면 5번에서 후기 쓰기
   const past = EVENTS.filter(isPast).sort((a, b) => b.endDate.localeCompare(a.endDate));
   if (past.length) {
-    html += '<div class="label">지난 행사</div>';
-    for (const ev of past) html += `<div class="box">${info(ev)}</div>`;
+    html += '<div class="label">지난 행사 (누르면 후기 쓰기)</div>';
+    for (const ev of past) {
+      const done = reviews().some((r) => r.eventId === ev.id);
+      html += `<button type="button" class="btn" data-review-event="${esc(ev.id)}">${info(ev)}
+          <div class="muted">${done ? '후기 있음 · 눌러서 보기·고치기' : '후기 쓰기'}</div>
+        </button>`;
+    }
   }
   return html;
 }
@@ -659,7 +681,7 @@ function page1() {
     </div>`;
   const row = (i, removable) => `<div class="check">
       <input type="checkbox" id="c-${esc(encodeURIComponent(i.text))}" data-check="${esc(encodeURIComponent(i.text))}"${checked[i.text] ? ' checked' : ''}>
-      <label for="c-${esc(encodeURIComponent(i.text))}"><span>${esc(i.text)}</span>${i.why ? `<span class="muted why">${esc(i.why)}</span>` : ''}</label>
+      <label for="c-${esc(encodeURIComponent(i.text))}"><span>${esc(i.text)}</span>${i.why ? `<span class="muted why">${esc(i.why)}</span>` : ''}${i.burden ? '<span class="muted why">지난번엔 짐이 됐어요</span>' : ''}</label>
       ${removable ? `<button type="button" class="link" data-remove="${esc(encodeURIComponent(i.text))}">삭제</button>` : ''}
     </div>`;
   for (const g of groups) {
@@ -692,15 +714,218 @@ function page1() {
   return html;
 }
 
-// ---------- 5번 ----------
-const ready = (title) => `<h1 class="page-title">${title}</h1><div class="box">준비 중</div>`;
+// ---------- 5번: 후기 작성 + 내 기록 ----------
+// 후기 대상: 3번에서 고른 행사, 테스트 행사, 지난 행사, 이미 후기를 쓴 행사
+function reviewTargets() {
+  const list = [];
+  const push = (e) => { if (e && !list.includes(e)) list.push(e); };
+  push(currentEvent());
+  push(EVENTS.find((e) => e.test));
+  EVENTS.filter(isPast).sort((a, b) => b.endDate.localeCompare(a.endDate)).forEach(push);
+  reviews().forEach((r) => push(EVENTS.find((e) => e.id === r.eventId)));
+  return list;
+}
+function reviewTarget() {
+  const list = reviewTargets();
+  return list.find((e) => e.id === state.reviewEventId) || list[0] || null;
+}
+// 작성 중인 답(행사가 바뀌면 그 행사의 저장된 후기를 불러온다 → 고치기)
+function draftFor(ev) {
+  if (state.draft?.eventId !== ev.id) {
+    const saved = reviews().find((r) => r.eventId === ev.id);
+    state.draft = { eventId: ev.id, answers: saved ? JSON.parse(JSON.stringify(saved.answers)) : {}, editing: !!saved };
+  }
+  return state.draft;
+}
+const visibleQuestions = (a) => QUESTIONS.filter((q) => !(q.hideWhen && q.hideWhen(a)));
+const answered = (q, a) => (q.type === 'multi' ? (a[q.id] || []).length > 0 : !!a[q.id]);
+const missingRequired = (a) => visibleQuestions(a).filter((q) => q.required && !answered(q, a));
+const qNumber = (q) => QUESTIONS.indexOf(q) + 1;
+function optionsOf(q, ev) {
+  if (q.optionsFrom === 'checked') return Object.keys(checkData(ev).checked);
+  return q.options || [];
+}
+function fmtIssued(s) { // "2026-11-30 02:00" → "11/30 02시 발표"
+  const m = String(s || '').match(/^\d{4}-(\d{2})-(\d{2}) (\d{2})/);
+  return m ? `${Number(m[1])}/${Number(m[2])} ${m[3]}시 발표` : String(s || '');
+}
+function forecastShort(f) {
+  if (!f) return '예보 기록 없음';
+  return f.minFeels ? `${f.minFeels.kind} 최저 ${f.minFeels.value}°` : '최저 기온 값 없음';
+}
+function actualShort(a) {
+  if (a.felt) return a.felt;
+  return a.outdoorWait === '야외에서는 서지 않았다' ? '야외 대기 없음' : '없음';
+}
+function answerText(q, a) {
+  const v = a[q.id];
+  if (q.type === 'multi') return v && v.length ? v.join(', ') : null;
+  return v || null;
+}
+
+function page5() {
+  let html = '<h1 class="page-title">후기</h1>';
+  const ev = reviewTarget();
+  if (!ev) return html + '<div class="box">후기를 쓸 수 있는 행사가 없어요.</div>';
+  const d = draftFor(ev);
+  const a = d.answers;
+  if (state.reviewMsg) html += `<div class="box">${esc(state.reviewMsg)}</div>`;
+
+  html += `<label class="box" style="display:block">
+      <div class="label">어떤 행사의 후기인가요?</div>
+      <select id="review-target" style="margin-top:4px">
+        ${reviewTargets().map((e) => `<option value="${esc(e.id)}"${e.id === ev.id ? ' selected' : ''}>${esc(e.name)}${e.test ? ' (테스트)' : ''} · ${esc(eventDateRange(e))}</option>`).join('')}
+      </select>
+      ${d.editing ? '<div class="muted" style="margin-top:4px">이미 쓴 후기가 있어요. 고친 뒤 다시 저장하면 바뀌어요.</div>' : ''}
+    </label>`;
+
+  for (const q of visibleQuestions(a)) {
+    const head = `<div class="label">${qNumber(q)}. ${esc(q.label)}${q.required ? ' (필수)' : ''}${q.type === 'multi' ? ' · 여러 개' : ''}</div>${q.help ? `<div class="muted">${esc(q.help)}</div>` : ''}`;
+    if (q.type === 'text') {
+      html += `<label class="box" style="display:block">${head}
+          <input type="text" id="review-memo" maxlength="${q.maxLength || 100}" placeholder="${esc(q.placeholder || '')}" value="${esc(a[q.id] || '')}" autocomplete="off" style="margin-top:6px;width:100%">
+        </label>`;
+      continue;
+    }
+    const opts = optionsOf(q, ev);
+    const sel = (o) => (q.type === 'multi' ? (a[q.id] || []).includes(o) : a[q.id] === o);
+    html += `<div class="box">${head}
+        ${opts.length
+          ? `<div class="opts">${opts.map((o) => `<button type="button" class="opt${sel(o) ? ' on' : ''}" aria-pressed="${sel(o)}" data-answer="${esc(q.id)}" data-value="${esc(encodeURIComponent(o))}">${esc(o)}</button>`).join('')}</div>`
+          : '<div class="muted" style="margin-top:4px">체크한 항목 없음</div>'}
+      </div>`;
+  }
+
+  const missing = missingRequired(a);
+  html += `<button type="button" class="btn strong" data-review-save${missing.length ? ' disabled' : ''}>${d.editing ? '후기 고쳐서 저장' : '후기 저장'}</button>`;
+  if (missing.length) html += `<div class="muted">필수 질문(${missing.map(qNumber).join(', ')}번)에 답하면 저장할 수 있어요.</div>`;
+
+  // 내 기록
+  const list = reviews().slice().sort((x, y) => String(y.savedAt).localeCompare(String(x.savedAt)));
+  html += '<div class="label" style="margin-top:8px">내 기록 (이 기기에만 저장돼요)</div>';
+  if (!list.length) html += '<div class="box muted">아직 저장한 후기가 없어요.</div>';
+  for (const r of list) {
+    const open = state.openReview === r.id;
+    const f = r.forecast;
+    html += `<div class="box">
+        <button type="button" class="rec-head" data-review-toggle="${esc(r.id)}" aria-expanded="${open}">
+          <div class="row"><span class="strong">${esc(r.eventName)}</span><span class="muted">${open ? '접기' : '펼치기'}</span></div>
+          <div class="muted">${esc(r.eventDate || '')}</div>
+          <div>예보: ${esc(forecastShort(f))} · 실제: ${esc(actualShort(r.answers))}</div>
+        </button>`;
+    if (open) {
+      html += '<div class="rec-body">';
+      if (f) {
+        html += `<div class="muted">마지막으로 본 예보 · ${esc(fmtIssued(f.issuedAt))} (${esc(f.source || '')})</div>
+          <div>${esc(f.label)} 기준</div>
+          <div>${f.minFeels ? `${esc(f.minFeels.kind)} 최저 ${esc(f.minFeels.value)}°${f.minFeels.time ? `(${esc(f.minFeels.time)})` : ''}` : '최저 기온 값 없음'}</div>
+          <div>최대 강수확률 ${f.maxPop ? `${esc(f.maxPop.value)}%` : '값 없음'}</div>
+          <div>${f.precip ? `${esc(f.precip.kind)} ${esc(f.precip.detail)}` : '비·눈 없음'}</div>`;
+      } else {
+        html += '<div class="muted">예보 기록 없음 (이 기기에서 이 행사의 예보를 본 적이 없어요)</div>';
+      }
+      for (const q of QUESTIONS) {
+        const t = answerText(q, r.answers);
+        if (t) html += `<div class="rec-qa"><span class="muted">${esc(q.label)}</span><span>${esc(t)}</span></div>`;
+      }
+      html += `<div class="row" style="margin-top:6px">
+          <button type="button" class="link" data-review-edit="${esc(r.eventId)}">고치기</button>
+          ${state.confirmDelete === r.id
+            ? `<span><span class="muted">정말 지울까요?</span> <button type="button" class="link" data-review-delete-yes="${esc(r.id)}">지우기</button> <button type="button" class="link" data-review-delete-no>취소</button></span>`
+            : `<button type="button" class="link" data-review-delete="${esc(r.id)}">삭제</button>`}
+        </div></div>`;
+    }
+    html += '</div>';
+  }
+  return html;
+}
+
+function saveReview() {
+  const ev = reviewTarget();
+  if (!ev) return;
+  const d = draftFor(ev);
+  if (missingRequired(d.answers).length) return;
+  // 숨겨진 질문의 답과 빈 답은 저장하지 않는다
+  const answers = {};
+  for (const q of visibleQuestions(d.answers)) {
+    const v = d.answers[q.id];
+    if (q.type === 'multi' ? v && v.length : v) answers[q.id] = typeof v === 'string' ? v.trim() : v;
+  }
+  const review = {
+    id: ev.id, // 행사당 후기 하나
+    eventId: ev.id,
+    eventName: ev.name,
+    series: ev.series,
+    eventDate: eventDateRange(ev),
+    answers,
+    forecast: store.get(fsumKey(ev)) || null, // 마지막으로 본 예보 요약. 없으면 '예보 기록 없음'
+    savedAt: new Date().toISOString(),
+  };
+  const list = reviews().filter((r) => r.id !== review.id);
+  list.push(review);
+  store.set('wk:reviews', list);
+  d.editing = true;
+  state.openReview = review.id;
+  state.reviewMsg = `'${ev.name}' 후기를 저장했어요. 아래 내 기록에서 볼 수 있어요.`;
+}
+
+// ---------- 예보 요약 저장(후기에 함께 남길 '마지막으로 본 예보') ----------
+const fsumKey = (ev) => `wk:fsum:${ev.id}`;
+function saveForecastSnapshot(ev) {
+  const ww = waitWeather(ev);
+  if (!ww.ok) return;
+  const d = state.forecast.data;
+  store.set(fsumKey(ev), {
+    label: ww.label,
+    issuedAt: d.issuedAt,
+    source: d.source,
+    date: d.date,
+    minFeels: ww.w.minFeels,
+    maxPop: ww.w.maxPop,
+    precip: ww.w.precip ? { kind: ww.w.precip.kind, detail: ww.w.precip.detail } : null,
+  });
+}
+
+// ---------- 지난 후기 이어 주기 ----------
+function seriesReviews(ev) {
+  return reviews().filter((r) => r.series === ev.series).sort((x, y) => String(y.savedAt).localeCompare(String(x.savedAt)));
+}
+function lastReviewLine(ev) {
+  const r = seriesReviews(ev)[0];
+  if (!r) return '';
+  const a = r.answers || {};
+  const arriveQ = QUESTIONS.find((q) => q.id === 'arrive');
+  const parts = [
+    a.arrive && `${arriveQ.short?.[a.arrive] || a.arrive} 도착`,
+    a.outdoorWait && (a.outdoorWait === '야외에서는 서지 않았다' ? '야외 대기 없음' : `야외 ${a.outdoorWait}`),
+    a.felt,
+  ].filter(Boolean);
+  return parts.length ? `지난번: ${parts.join(' · ')}` : '';
+}
+// 행사 데이터에 없는 입장 방식·음료 반입을 지난 후기에서 (출처 표시)
+function reviewInfoLines(ev) {
+  return INFO_FROM_REVIEW.map((info) => {
+    if (ev[info.eventField]) return `${info.label}: ${ev[info.eventField]}`;
+    const r = seriesReviews(ev).find((x) => x.answers?.[info.question] && !info.skip.includes(x.answers[info.question]));
+    return r ? `${info.label}(지난 후기): ${r.answers[info.question]}` : null;
+  }).filter(Boolean);
+}
+// '없어서 아쉬웠던 것' 보기 → 체크리스트 항목 이름 (연결표, 행사 종류별)
+function missedToItems(label, kind) {
+  const m = MISSED_TO_CHECKLIST[label];
+  if (m === undefined) return [label];
+  if (Array.isArray(m)) return m;
+  return [...(m.all || []), ...(m[kind] || [])];
+}
 
 // ---------- 그리기 ----------
 const pagesEl = document.getElementById('pages');
 const pageEls = [...pagesEl.querySelectorAll('.page')];
 
 function render() {
-  const html = { 1: page1(), 2: page2(), 3: page3(), 4: page4(), 5: ready('후기') };
+  const cur = currentEvent();
+  if (cur) saveForecastSnapshot(cur);
+  const html = { 1: page1(), 2: page2(), 3: page3(), 4: page4(), 5: page5() };
   for (const el of pageEls) {
     const top = el.scrollTop;
     el.innerHTML = html[el.dataset.page];
@@ -741,6 +966,63 @@ document.addEventListener('click', (e) => {
     goTo(3);
     return;
   }
+  // 4번 '지난 행사' → 5번 후기 쓰기
+  const rv = e.target.closest('[data-review-event]');
+  if (rv) {
+    state.reviewEventId = rv.dataset.reviewEvent;
+    state.draft = null;
+    state.reviewMsg = null;
+    render();
+    document.querySelector('[data-page="5"]').scrollTop = 0;
+    goTo(5);
+    return;
+  }
+  // 5번: 보기 고르기
+  const ans = e.target.closest('[data-answer]');
+  if (ans) {
+    const ev = reviewTarget();
+    const d = draftFor(ev);
+    const q = QUESTIONS.find((x) => x.id === ans.dataset.answer);
+    const v = decodeURIComponent(ans.dataset.value);
+    if (q.type === 'single') {
+      d.answers[q.id] = d.answers[q.id] === v ? undefined : v; // 한 번 더 누르면 선택 해제
+    } else {
+      let arr = d.answers[q.id] || [];
+      if (arr.includes(v)) arr = arr.filter((x) => x !== v);
+      else if (q.exclusive === v) arr = [v]; // '아쉬웠던 물건 없음'은 다른 선택을 푼다
+      else arr = arr.filter((x) => x !== q.exclusive).concat(v);
+      d.answers[q.id] = arr;
+    }
+    state.reviewMsg = null;
+    render();
+    return;
+  }
+  if (e.target.closest('[data-review-save]')) { saveReview(); render(); return; }
+  const tg = e.target.closest('[data-review-toggle]');
+  if (tg) { state.openReview = state.openReview === tg.dataset.reviewToggle ? null : tg.dataset.reviewToggle; state.confirmDelete = null; render(); return; }
+  const ed = e.target.closest('[data-review-edit]');
+  if (ed) {
+    state.reviewEventId = ed.dataset.reviewEdit;
+    state.draft = null;
+    state.reviewMsg = null;
+    render();
+    document.querySelector('[data-page="5"]').scrollTop = 0;
+    return;
+  }
+  const del = e.target.closest('[data-review-delete]');
+  if (del) { state.confirmDelete = del.dataset.reviewDelete; render(); return; }
+  const delYes = e.target.closest('[data-review-delete-yes]');
+  if (delYes) {
+    const id = delYes.dataset.reviewDeleteYes;
+    store.set('wk:reviews', reviews().filter((r) => r.id !== id));
+    if (state.draft?.eventId === id) state.draft = null;
+    state.confirmDelete = state.openReview = null;
+    state.reviewMsg = '후기를 지웠어요.';
+    render();
+    return;
+  }
+  if (e.target.closest('[data-review-delete-no]')) { state.confirmDelete = null; render(); return; }
+
   // 체크리스트: 직접 추가한 항목 삭제
   const rm = e.target.closest('[data-remove]');
   const cur = currentEvent();
@@ -790,7 +1072,18 @@ document.addEventListener('change', (e) => {
   } else if (e.target.id === 'open-time' && ev) {
     store.set(openKey(ev), e.target.value || '');
     render();
+  } else if (e.target.id === 'review-target') {
+    state.reviewEventId = e.target.value;
+    state.draft = null;
+    state.reviewMsg = null;
+    render();
   }
+});
+// 5번: 한 줄 메모는 입력할 때마다 답에 넣는다(다시 그리지 않아 커서·저장 버튼 클릭이 끊기지 않음)
+document.addEventListener('input', (e) => {
+  if (e.target.id !== 'review-memo') return;
+  const ev = reviewTarget();
+  if (ev) draftFor(ev).answers.memo = e.target.value;
 });
 
 // ---------- 시작: 3번 화면 ----------

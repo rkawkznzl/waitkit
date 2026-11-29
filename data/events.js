@@ -27,6 +27,8 @@ const TEST_EVENT = {
   kind: 'doujin',
   series: 'test',
   genre: null,
+  entry: null,
+  drink: null,
 };
 
 export const EVENTS = [
@@ -44,5 +46,7 @@ export const EVENTS = [
     kind: e.kind ?? 'other',
     series: e.series ?? e.id,
     genre: e.genre ?? null,
+    entry: e.entry ?? null, // 입장 방식(없으면 같은 시리즈 지난 후기 답을 출처와 함께 보여 줌)
+    drink: e.drink ?? null, // 음료 반입(위와 같음)
   })),
 ];
