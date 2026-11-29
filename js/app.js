@@ -177,8 +177,18 @@ function mergeAir(result, date) {
 }
 
 // ---------- 공통 조각 ----------
+// 화면에 보여 줄 오류 문장: 개발용 코드(TOO_FAR 등)는 화면에 쓰지 않고 브라우저 콘솔에만 남긴다
+const FRIENDLY_ERRORS = {
+  TOO_FAR: 'D-10부터 큰 흐름, D-3부터 시간대별 날씨를 볼 수 있어요.',
+};
+function friendlyError(error) {
+  if (error?.code) console.info('[웨잇킷] 오류 코드', error.code, error.message || '');
+  return FRIENDLY_ERRORS[error?.code] || error?.message || '알 수 없는 오류';
+}
 function failBox(title, error) {
-  return `<div class="box"><div class="label">${esc(title)}</div><div class="strong">확인 불가</div><div class="muted">이유: ${esc(error?.message || '알 수 없는 오류')}${error?.code ? ` (코드 ${esc(error.code)})` : ''}</div></div>`;
+  // 아직 예보 범위 밖인 것은 '오류'가 아니므로 '확인 불가' 대신 안내만
+  if (FRIENDLY_ERRORS[error?.code]) return `<div class="box"><div class="label">${esc(title)}</div><div>${esc(friendlyError(error))}</div></div>`;
+  return `<div class="box"><div class="label">${esc(title)}</div><div class="strong">확인 불가</div><div class="muted">이유: ${esc(friendlyError(error))}</div></div>`;
 }
 function staleNote(result, issued) {
   if (!result?.stale) return '';
@@ -322,7 +332,10 @@ const precipKindText = (label) => label.replace(/ 있음$/, '');
 function waitWeather(ev) {
   const r = state.forecast;
   if (state.loading && !r) return { ok: false, reason: '날씨를 불러오는 중이에요.' };
-  if (!r?.data) return { ok: false, reason: `날씨를 불러오지 못했어요. 이유: ${r?.error?.message || '알 수 없는 오류'}` };
+  if (!r?.data) {
+    if (FRIENDLY_ERRORS[r?.error?.code]) return { ok: false, reason: friendlyError(r.error) };
+    return { ok: false, reason: `날씨를 불러오지 못했어요. 이유: ${friendlyError(r?.error)}` };
+  }
   const d = r.data;
   const source = `${d.source} ${d.issuedAt} 발표${r.stale ? '(마지막으로 받은 값)' : ''}`;
   const dust = dustSummary();
@@ -782,13 +795,23 @@ function fmtIssued(s) { // "2026-11-30 02:00" → "11/30 02시 발표"
   const m = String(s || '').match(/^\d{4}-(\d{2})-(\d{2}) (\d{2})/);
   return m ? `${Number(m[1])}/${Number(m[2])} ${m[3]}시 발표` : String(s || '');
 }
+// 내 기록 한 줄: "예보 체감 2° · 관측 기온 3°(서울 관측소) · 느낌: 조금 추웠다" — 없는 값은 '기록 없음'
+// 한 줄은 비교와 같이 기온 대 기온. 체감은 펼쳤을 때만 보여 준다.
 function forecastShort(f) {
   if (!f) return '예보 기록 없음';
-  return f.minFeels ? `${f.minFeels.kind} 최저 ${f.minFeels.value}°` : '최저 기온 값 없음';
+  if (f.minTa === null || f.minTa === undefined) return '예보 기온 기록 없음'; // 예전에 저장된 요약엔 기온이 없을 수 있음
+  return `예보 기온 ${f.minTa}°`;
 }
-function actualShort(a) {
-  if (a.felt) return a.felt;
-  return a.outdoorWait === '야외에서는 서지 않았다' ? '야외 대기 없음' : '없음';
+function observedShort(o) {
+  if (!o || o.status !== 'ok') return '관측 기록 없음';
+  if (o.window && o.minTa !== null) return `관측 기온 ${o.minTa}°`;
+  if (o.day) return `관측 하루 최저 기온 ${o.day.min}°`;
+  return '관측 기록 없음';
+}
+function recordLine(r) {
+  const a = r.answers || {};
+  const feel = a.felt || (a.outdoorWait === '야외에서는 서지 않았다' ? '야외 대기 없음' : '기록 없음');
+  return `${forecastShort(r.forecast)} · ${observedShort(r.observed)} · 느낌: ${feel}`;
 }
 function answerText(q, a) {
   const v = a[q.id];
@@ -855,14 +878,14 @@ function page5() {
         <button type="button" class="rec-head" data-review-toggle="${esc(r.id)}" aria-expanded="${open}">
           <div class="row"><span class="strong">${esc(r.eventName)}</span><span class="muted">${open ? '접기' : '펼치기'}</span></div>
           <div class="muted">${esc(r.eventDate || '')}</div>
-          <div>예보: ${esc(forecastShort(f))} · 실제: ${esc(actualShort(r.answers))}</div>
+          <div>${esc(recordLine(r))}</div>
         </button>`;
     if (open) {
       html += '<div class="rec-body">';
       if (f) {
         html += `<div class="muted">마지막으로 본 예보 · ${esc(fmtIssued(f.issuedAt))} (${esc(f.source || '')})</div>
           <div>${esc(f.label)} 기준</div>
-          <div>${f.minFeels ? `${esc(f.minFeels.kind)} 최저 ${esc(f.minFeels.value)}°${f.minFeels.time ? `(${esc(f.minFeels.time)})` : ''}` : '최저 기온 값 없음'}</div>
+          <div>최저 기온 ${f.minTa !== null && f.minTa !== undefined ? `${esc(f.minTa)}°` : '기록 없음'}${f.minFeels ? (f.minFeels.kind === '체감' ? ` · 체감 최저 ${esc(f.minFeels.value)}°${f.minFeels.time ? `(${esc(f.minFeels.time)})` : ''}` : ' · 체감은 계산 조건 밖') : ''}</div>
           <div>최대 강수확률 ${f.maxPop ? `${esc(f.maxPop.value)}%` : '값 없음'}</div>
           <div>${f.precip ? `${esc(f.precip.kind)} ${esc(f.precip.detail)}` : '비·눈 없음'}</div>`;
       } else {
@@ -1034,11 +1057,19 @@ function saveForecastSnapshot(ev) {
   const ww = waitWeather(ev);
   if (!ww.ok) return;
   const d = state.forecast.data;
+  // 대기 시간대 최저 기온(비교·내 기록 한 줄은 기온 대 기온). 중기예보는 하루 최저기온
+  let minTa = null;
+  if (d.type === 'mid') minTa = d.day.taMin;
+  else {
+    const t = waitRows(ev, d.hourly).rows.map((h) => h.tmp).filter((v) => v !== null);
+    minTa = t.length ? Math.min(...t) : null;
+  }
   store.set(fsumKey(ev), {
     label: ww.label,
     issuedAt: d.issuedAt,
     source: d.source,
     date: d.date,
+    minTa,
     minFeels: ww.w.minFeels,
     maxPop: ww.w.maxPop,
     precip: ww.w.precip ? { kind: ww.w.precip.kind, detail: ww.w.precip.detail } : null,

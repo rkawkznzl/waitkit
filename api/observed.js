@@ -16,7 +16,14 @@ export function availableAt(date) {
   const d = addDays(parseDate(date), 1);
   return new Date(d.getTime() + AVAILABLE_HOUR * 3600 * 1000); // UTC 자정 + 10시간 = KST 기준 값으로 취급
 }
-const fmtAvail = (d) => `${d.getUTCMonth() + 1}/${d.getUTCDate()} 오전 ${AVAILABLE_HOUR}시`;
+// "내일(12/1) 오전 10시"처럼: 오늘·내일이면 앞에 붙여 읽기 쉽게
+const fmtAvail = (d) => {
+  const md = `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
+  const now = kstNow();
+  const days = Math.round((Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())) / 86400000);
+  const rel = days === 0 ? `오늘(${md})` : days === 1 ? `내일(${md})` : md;
+  return `${rel} 오전 ${AVAILABLE_HOUR}시`;
+};
 
 export default async function handler(req, res) {
   const q = queryOf(req);
