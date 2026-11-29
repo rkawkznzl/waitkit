@@ -14,9 +14,11 @@ const store = {
 const state = {
   eventId: store.get('wk:eventId'),
   arrival: store.get('wk:arrival'), // "10:00"
+  date: store.get('wk:date'),       // 여러 날 행사에서 고른 날짜 "YYYY-MM-DD"
   forecast: null, // { data, stale, error }
   air: null,
   loading: false,
+  notice: null,   // 메인에 한 번 보여 줄 안내(예: 끝난 행사 선택 해제)
 };
 
 // ---------- 날짜 도우미(한국 시간) ----------
@@ -39,10 +41,64 @@ function fmtDate(date) {
 function eventDateRange(ev) {
   return ev.startDate === ev.endDate ? fmtDate(ev.startDate) : `${fmtDate(ev.startDate)} ~ ${fmtDate(ev.endDate)}`;
 }
-// 날씨를 볼 날짜: 행사 기간 중이면 오늘, 아니면 시작일
-function weatherDate(ev) {
+function addDay(date, n = 1) {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+}
+// 행사 기간의 날짜들 (지난 날짜는 예보가 없으므로 오늘부터)
+function eventDays(ev) {
+  const out = [];
+  const from = ev.startDate > todayKst() ? ev.startDate : todayKst();
+  for (let d = from; d <= ev.endDate; d = addDay(d)) out.push(d);
+  return out;
+}
+// 기본 날짜: 행사 기간 중이면 오늘, 아니면 첫날
+function defaultDate(ev) {
   const t = todayKst();
   return t >= ev.startDate && t <= ev.endDate ? t : ev.startDate;
+}
+// 날씨를 볼 날짜: 고른 날짜가 그 행사 기간 안(오늘 이후)이면 그 날짜, 아니면 기본 날짜
+function weatherDate(ev) {
+  return state.date && eventDays(ev).includes(state.date) ? state.date : defaultDate(ev);
+}
+const isPast = (ev) => ev.endDate < todayKst();
+const isOngoing = (ev) => ev.startDate <= todayKst() && todayKst() <= ev.endDate;
+
+// 개장 시각: 사용자가 고친 값(행사별 저장)이 있으면 그 값, 없으면 행사 정보의 개장 시각, 그것도 없으면 null.
+// 사용자가 칸을 비우면 ''로 저장해서 행사 정보 값으로 되돌아가지 않게 한다.
+const openKey = (ev) => `wk:open:${ev.id}`;
+function openInput(ev) {
+  const saved = store.get(openKey(ev));
+  if (saved !== null && saved !== undefined) return saved || null;
+  return ev.openTime ?? null;
+}
+// 대기 시간(분) = 도착 ~ 개장. 개장 시각을 입력하지 않았거나 도착 시각이 없으면 null
+function waitMinutes(ev) {
+  const open = openInput(ev);
+  if (!open || !state.arrival) return null;
+  const m = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  return Math.max(0, m(open) - m(state.arrival));
+}
+function fmtWait(min) {
+  const h = Math.floor(min / 60), m = min % 60;
+  if (!h) return `${m}분`;
+  return m ? `${h}시간 ${m}분` : `${h}시간`;
+}
+
+function clearSelection() {
+  state.eventId = state.arrival = state.date = null;
+  store.set('wk:eventId', null);
+  store.set('wk:arrival', null);
+  store.set('wk:date', null);
+}
+// 저장된 행사가 목록에 없거나 종료일이 지났으면 선택을 푼다
+function dropExpiredSelection() {
+  if (!state.eventId) return;
+  const ev = EVENTS.find((e) => e.id === state.eventId);
+  if (!ev) return clearSelection();
+  if (isPast(ev)) {
+    state.notice = `저장했던 '${ev.name}'은(는) 끝난 행사라 선택을 풀었어요. 4번 화면 '지난 행사'에서 볼 수 있어요.`;
+    clearSelection();
+  }
 }
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -114,23 +170,58 @@ function pickEventBox() {
   return `<div class="box">행사를 아직 고르지 않았어요.</div>
     <button type="button" class="btn" data-go="4">행사 선택하러 가기</button>`;
 }
+const testTag = (ev) => (ev.test ? ' <span class="muted">테스트</span>' : '');
+function dLabel(ev) {
+  if (isOngoing(ev)) return '진행 중';
+  if (isPast(ev)) return '종료';
+  return dDay(ev.startDate);
+}
 function eventBox(ev) {
   return `<div class="box">
-    <div class="row"><span class="strong">${esc(ev.name)}</span><span>${esc(dDay(ev.startDate))}</span></div>
+    <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}</span><span>${esc(dLabel(ev))}</span></div>
     <div>${esc(eventDateRange(ev))}</div>
-    <div class="muted">${esc(ev.venue)} · 개장 ${esc(ev.openTime || '미정')}</div>
-  </div>`;
+    <div class="muted">${esc(ev.venue || '장소 미정')} · 개장 ${esc(ev.openTime || '미정')}</div>
+  </div>
+  <button type="button" class="btn" data-go="4">행사 바꾸기</button>`;
+}
+// 여러 날 행사: 날짜 선택 칸
+function dateBox(ev) {
+  const days = eventDays(ev);
+  if (days.length < 2) return '';
+  const cur = weatherDate(ev);
+  return `<label class="box" style="display:block">
+      <div class="label">날씨를 볼 날짜</div>
+      <select id="event-date" style="margin-top:4px">
+        ${days.map((d) => `<option value="${d}"${d === cur ? ' selected' : ''}>${esc(fmtDate(d))}</option>`).join('')}
+      </select>
+    </label>`;
 }
 function hoursFrom(hourly, arrival) {
   return hourly.filter((h) => h.time >= arrival).slice(0, HOURS_TO_SHOW);
 }
-function arrivalBox(hourly) {
-  const opts = hourly.map((h) => `<option value="${esc(h.time)}"${h.time === state.arrival ? ' selected' : ''}>${esc(h.time)}</option>`).join('');
+// 도착 시각: 단기예보면 그날 예보가 있는 시각, 아니면 00~23시
+function arrivalBox(times) {
+  const opts = times.map((t) => `<option value="${esc(t)}"${t === state.arrival ? ' selected' : ''}>${esc(t)}</option>`).join('');
   return `<label class="box" style="display:block">
       <div class="label">도착 예정 시각</div>
       <select id="arrival" style="margin-top:4px">
         <option value=""${state.arrival ? '' : ' selected'}>선택하세요</option>${opts}
       </select>
+    </label>`;
+}
+const ALL_HOURS = Array.from({ length: 24 }, (_, i) => `${String(i).padStart(2, '0')}:00`);
+// 개장 시각 입력(비워 두는 게 기본) + 대기 시간
+function openBox(ev) {
+  const open = openInput(ev) || '';
+  const wait = waitMinutes(ev);
+  let line;
+  if (!open) line = '개장 시각을 입력하면 대기 시간을 계산해요.';
+  else if (!state.arrival) line = '도착 예정 시각을 고르면 대기 시간을 계산해요.';
+  else line = `대기 시간 ${fmtWait(wait)} (${state.arrival} 도착 → ${open} 개장)`;
+  return `<label class="box" style="display:block">
+      <div class="label">개장 시각(알고 있다면)</div>
+      <input type="time" id="open-time" value="${esc(open)}" style="margin-top:4px">
+      <div class="muted" style="margin-top:4px">${esc(line)}</div>
     </label>`;
 }
 function shortageNote(rows) {
@@ -175,12 +266,14 @@ function maxPcp(hourly) {
 function page3() {
   const ev = currentEvent();
   let html = '<h1 class="page-title">메인</h1>';
+  if (state.notice) html += `<div class="box muted">${esc(state.notice)}</div>`;
   if (!ev) return html + pickEventBox();
-  html += eventBox(ev);
+  html += eventBox(ev) + dateBox(ev);
   if (state.loading && !state.forecast) return html + '<div class="box">날씨를 불러오는 중…</div>';
 
   const r = state.forecast;
-  if (!r?.data) return html + failBox('날씨', r?.error);
+  // 날씨를 못 불러와도 도착·개장 시각은 고를 수 있게 둔다(체크리스트 대기 시간 계산용)
+  if (!r?.data) return html + failBox('날씨', r?.error) + arrivalBox(ALL_HOURS) + openBox(ev);
   const d = r.data;
 
   if (d.type === 'mid') {
@@ -195,7 +288,8 @@ function page3() {
         <div class="muted">${esc(d.source)} · ${esc(d.issuedAt)} 발표</div>
         ${staleNote(r, d.issuedAt)}
       </div>
-      <div class="box">D-3부터 시간별 날씨 제공</div>`;
+      <div class="box">D-3부터 시간별 날씨 제공</div>
+      ${arrivalBox(ALL_HOURS)}${openBox(ev)}`;
   }
 
   // 단기예보: 하루 요약
@@ -215,7 +309,7 @@ function page3() {
       <div class="muted">${esc(d.source)} · ${esc(d.issuedAt)} 발표</div>
       ${staleNote(r, d.issuedAt)}
     </div>`;
-  html += arrivalBox(d.hourly);
+  html += arrivalBox(d.hourly.map((h) => h.time)) + openBox(ev);
 
   if (state.arrival) {
     const rows = hoursFrom(d.hourly, state.arrival);
@@ -237,7 +331,7 @@ function page2() {
   const ev = currentEvent();
   let html = '<h1 class="page-title">기타 날씨</h1>';
   if (!ev) return html + pickEventBox();
-  html += `<div class="box"><div class="strong">${esc(ev.name)}</div><div class="muted">${esc(fmtDate(weatherDate(ev)))}${state.arrival ? ` · 도착 ${esc(state.arrival)}` : ''}</div></div>`;
+  html += `<div class="box"><div class="strong">${esc(ev.name)}${testTag(ev)}</div><div class="muted">${esc(fmtDate(weatherDate(ev)))}${state.arrival ? ` · 도착 ${esc(state.arrival)}` : ''}</div></div>`;
   if (state.loading && !state.forecast) return html + '<div class="box">날씨를 불러오는 중…</div>';
 
   const r = state.forecast;
@@ -300,27 +394,40 @@ function page2() {
 function page4() {
   let html = '<h1 class="page-title">행사 선택</h1>';
   if (!EVENTS.length) return html + '<div class="box">등록된 행사가 없어요.</div>';
-  for (const ev of EVENTS) {
-    const sel = ev.id === state.eventId;
-    html += `<button type="button" class="btn${sel ? ' is-selected' : ''}" data-event="${esc(ev.id)}">
-        <div class="row"><span class="strong">${esc(ev.name)}</span><span>${esc(dDay(ev.startDate))}</span></div>
+  const info = (ev) => `
+        <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}</span><span>${esc(dLabel(ev))}</span></div>
         <div>${esc(eventDateRange(ev))}</div>
-        <div class="muted">${esc(ev.venue)} · 개장 ${esc(ev.openTime || '미정')} · 주최 ${esc(ev.host || '미정')}</div>
+        <div class="muted">${esc(ev.venue || '장소 미정')} · 개장 ${esc(ev.openTime || '미정')} · 주최 ${esc(ev.host || '미정')}</div>`;
+
+  // 다가오는 행사(진행 중 포함): 시작일 순
+  const upcoming = EVENTS.filter((ev) => !isPast(ev)).sort((a, b) => a.startDate.localeCompare(b.startDate));
+  html += '<div class="label">다가오는 행사</div>';
+  if (!upcoming.length) html += '<div class="box">다가오는 행사가 없어요.</div>';
+  for (const ev of upcoming) {
+    const sel = ev.id === state.eventId;
+    html += `<button type="button" class="btn${sel ? ' is-selected' : ''}" data-event="${esc(ev.id)}">${info(ev)}
         ${sel ? '<div class="muted">선택됨</div>' : ''}
       </button>`;
+  }
+
+  // 지난 행사: 최근에 끝난 순 (후기 쓰기는 5번 화면 작업 때 연결)
+  const past = EVENTS.filter(isPast).sort((a, b) => b.endDate.localeCompare(a.endDate));
+  if (past.length) {
+    html += '<div class="label">지난 행사</div>';
+    for (const ev of past) html += `<div class="box">${info(ev)}</div>`;
   }
   return html;
 }
 
 // ---------- 1번, 5번 ----------
-const ready = (n) => `<h1 class="page-title">${n}</h1><div class="box">준비 중</div>`;
+const ready = (title) => `<h1 class="page-title">${title}</h1><div class="box">준비 중</div>`;
 
 // ---------- 그리기 ----------
 const pagesEl = document.getElementById('pages');
 const pageEls = [...pagesEl.querySelectorAll('.page')];
 
 function render() {
-  const html = { 1: ready(1), 2: page2(), 3: page3(), 4: page4(), 5: ready(5) };
+  const html = { 1: ready('체크리스트'), 2: page2(), 3: page3(), 4: page4(), 5: ready('후기') };
   for (const el of pageEls) {
     const top = el.scrollTop;
     el.innerHTML = html[el.dataset.page];
@@ -350,24 +457,36 @@ document.addEventListener('click', (e) => {
   if (evBtn) {
     if (evBtn.dataset.event !== state.eventId) {
       state.eventId = evBtn.dataset.event;
-      state.arrival = null;
+      state.arrival = state.date = null;
+      state.notice = null;
       state.forecast = state.air = null;
       store.set('wk:eventId', state.eventId);
       store.set('wk:arrival', null);
+      store.set('wk:date', null);
       loadWeather();
     }
     goTo(3);
   }
 });
 document.addEventListener('change', (e) => {
+  const ev = currentEvent();
   if (e.target.id === 'arrival') {
     state.arrival = e.target.value || null;
     store.set('wk:arrival', state.arrival);
+    render();
+  } else if (e.target.id === 'event-date') {
+    state.date = e.target.value || null;
+    store.set('wk:date', state.date);
+    state.forecast = state.air = null;
+    loadWeather();
+  } else if (e.target.id === 'open-time' && ev) {
+    store.set(openKey(ev), e.target.value || '');
     render();
   }
 });
 
 // ---------- 시작: 3번 화면 ----------
+dropExpiredSelection();
 render();
 requestAnimationFrame(() => goTo(START_PAGE, false));
 loadWeather();

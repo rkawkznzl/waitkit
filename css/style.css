@@ -67,7 +67,7 @@ body {
 .page-title { font-size: 18px; font-weight: 700; }
 
 /* 컴포넌트 공통 */
-.box, .btn, select {
+.box, .btn, select, input {
   border: 1px solid var(--black);
   padding: var(--pad-y) var(--pad-x);
   background: var(--white);
@@ -80,6 +80,7 @@ body {
 .btn.is-selected { background: var(--black); color: var(--white); }
 .btn.is-selected .muted { color: var(--gray-2); }
 select { appearance: auto; cursor: pointer; }
+input[type="time"] { padding: 8px 12px; }
 
 .label { font-size: 12px; color: var(--gray-3); }
 .muted { color: var(--gray-3); font-size: 12px; }
