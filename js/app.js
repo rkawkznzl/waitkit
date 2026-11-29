@@ -32,6 +32,9 @@ const state = {
   openReview: null,    // 내 기록에서 펼친 후기 id
   confirmDelete: null, // 삭제 확인 중인 후기 id
   reviewMsg: null,     // 저장 안내
+  // 3번 '지난 기록 보기'
+  pastOpen: false,     // 기본은 접힘
+  pastMore: false,     // 이전 기록 더 보기
 };
 
 // ---------- 날짜 도우미(한국 시간) ----------
@@ -196,10 +199,13 @@ function eventBox(ev) {
     <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}</span><span>${esc(dLabel(ev))}</span></div>
     <div>${esc(eventDateRange(ev))}</div>
     <div class="muted">${esc(ev.venue || '장소 미정')} · 개장 ${esc(ev.openTime || '미정')}</div>
-    ${reviewInfoLines(ev).map((l) => `<div class="muted">${esc(l)}</div>`).join('')}
-    ${lastReviewLine(ev) ? `<div style="margin-top:4px">${esc(lastReviewLine(ev))}</div>` : ''}
+    ${officialInfoLines(ev).map((l) => `<div class="muted">${esc(l)}</div>`).join('')}
   </div>
   <button type="button" class="btn" data-go="4">행사 바꾸기</button>`;
+}
+// 행사 카드에는 공식 행사 정보만(행사 데이터에 값이 있을 때만). 후기에서 온 정보는 '지난 기록 보기' 카드로.
+function officialInfoLines(ev) {
+  return INFO_FROM_REVIEW.filter((info) => ev[info.eventField]).map((info) => `${info.label}: ${ev[info.eventField]}`);
 }
 // 여러 날 행사: 날짜 선택 칸
 function dateBox(ev) {
@@ -239,7 +245,13 @@ function openBox(ev) {
       <div class="label">개장 시각(알고 있다면)</div>
       <input type="time" id="open-time" value="${esc(open)}" style="margin-top:4px">
       <div class="muted" style="margin-top:4px">${esc(line)}</div>
+      ${pastOpenHint(ev) ? `<div class="muted">${esc(pastOpenHint(ev))}</div>` : ''}
     </label>`;
+}
+// 지난 후기에 개장 시각이 있으면 힌트만(값은 자동으로 채우지 않음)
+function pastOpenHint(ev) {
+  const r = previousReviews(ev).find((x) => /^\d{2}:\d{2}$/.test(x.answers?.openTime || ''));
+  return r ? `지난 회차는 ${r.answers.openTime} 개장(후기 · ${r.eventName})` : '';
 }
 function shortageNote(rows) {
   return rows.length < HOURS_TO_SHOW ? `<div class="muted">그날 예보는 ${esc(rows.at(-1)?.time || '')}까지라 ${rows.length}시간만 보여 줘요.</div>` : '';
@@ -341,7 +353,7 @@ function waitWeather(ev) {
     };
   }
 
-  if (!state.arrival) return { ok: false, reason: '메인 화면에서 도착 예정 시각을 고르면 대기 시간대 날씨로 판단해요.' };
+  if (!state.arrival) return { ok: false, code: 'NO_ARRIVAL', reason: '메인 화면에서 도착 예정 시각을 고르면 대기 시간대 날씨로 판단해요.' };
   const { rows, label } = waitRows(ev, d.hourly);
   if (!rows.length) return { ok: false, reason: `${label} 예보 값이 없어요.` };
 
@@ -378,7 +390,11 @@ function waitWeather(ev) {
 // 메인: 대기 시간대 비·눈 + 우산/우비 한 줄
 function rainBox(ev) {
   const ww = waitWeather(ev);
-  if (!ww.ok) return `<div class="box"><div class="label">대기 시간대 비·우산</div><div class="muted">${esc(ww.reason)}</div></div>`;
+  if (!ww.ok) {
+    // 메인에서는 도착 시각 칸이 바로 위에 있으므로 '위에서'
+    const reason = ww.code === 'NO_ARRIVAL' ? '위에서 도착 예정 시각을 고르면 대기 시간대 날씨로 판단해요.' : ww.reason;
+    return `<div class="box"><div class="label">대기 시간대 비·우산</div><div class="muted">${esc(reason)}</div></div>`;
+  }
   const w = ww.w;
   const coat = WEATHER_RULES.find((r) => r.items.includes('우비'));
   const umb = WEATHER_RULES.find((r) => r.items.includes('우산'));
@@ -505,7 +521,13 @@ function buildChecklist(ev) {
 }
 
 // ---------- 3번: 메인 ----------
+// 메인 = 행사·날씨 부분 + 맨 아래 '지난 기록 보기'(같은 series 후기가 있을 때만)
 function page3() {
+  const ev = currentEvent();
+  const body = page3Body();
+  return ev ? body + pastRecordCard(ev) : body;
+}
+function page3Body() {
   const ev = currentEvent();
   let html = '<h1 class="page-title">메인</h1>';
   if (state.notice) html += `<div class="box muted">${esc(state.notice)}</div>`;
@@ -637,10 +659,10 @@ function page4() {
   let html = '<h1 class="page-title">행사 선택</h1>';
   if (!EVENTS.length) return html + '<div class="box">등록된 행사가 없어요.</div>';
   const info = (ev) => `
-        <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}</span><span>${esc(dLabel(ev))}</span></div>
+        <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}${reviews().some((r) => r.eventId === ev.id) ? ' <span class="badge">내 기록 있음</span>' : ''}</span><span>${esc(dLabel(ev))}</span></div>
         <div>${esc(eventDateRange(ev))}</div>
         <div class="muted">${esc(ev.venue || '장소 미정')} · 개장 ${esc(ev.openTime || '미정')} · 주최 ${esc(ev.host || '미정')}</div>
-        ${reviewInfoLines(ev).map((l) => `<div class="muted">${esc(l)}</div>`).join('')}`;
+        ${officialInfoLines(ev).map((l) => `<div class="muted">${esc(l)}</div>`).join('')}`;
 
   // 다가오는 행사(진행 중 포함): 시작일 순
   const upcoming = EVENTS.filter((ev) => !isPast(ev)).sort((a, b) => a.startDate.localeCompare(b.startDate));
@@ -995,7 +1017,7 @@ function observedBlock(r) {
   if (o.noOutdoor) {
     html += `<div>야외 대기 없음 · ${esc(day)}</div>`;
   } else if (o.window) {
-    html += `<div>${esc(fmtDate(o.date))} ${esc(o.window.label)} 기온 최저 ${o.minTa ?? '기록 없음'}°${o.minFeels ? `, ${esc(o.minFeels.kind)} 최저 ${o.minFeels.value}°` : ''} · ${esc(day)}</div>
+    html += `<div>${esc(fmtDate(o.date))} ${esc(o.window.label)} 기온 최저 ${o.minTa ?? '기록 없음'}°${esc(feelsPart(o.minFeels).replace('체감 ', '체감 최저 '))} · ${esc(day)}</div>
       <div class="muted">계산한 시간대: ${esc(o.window.label)} (${esc(o.window.basis)})${o.window.overnight ? ' · 전날 밤 도착도 05시부터 계산' : ''}</div>`;
   } else {
     html += `<div>${esc(day)}</div><div class="muted">도착 시각 답이 없어 대기 시간대는 계산하지 않았어요.</div>`;
@@ -1024,28 +1046,139 @@ function saveForecastSnapshot(ev) {
 }
 
 // ---------- 지난 후기 이어 주기 ----------
+// 같은 series 의 이전 회차 후기(지금 고른 행사 자신의 후기는 제외)
+function previousReviews(ev) {
+  return seriesReviews(ev).filter((r) => r.eventId !== ev.id);
+}
 function seriesReviews(ev) {
   return reviews().filter((r) => r.series === ev.series).sort((x, y) => String(y.savedAt).localeCompare(String(x.savedAt)));
 }
-function lastReviewLine(ev) {
-  const r = seriesReviews(ev)[0];
-  if (!r) return '';
-  const a = r.answers || {};
-  const arriveQ = QUESTIONS.find((q) => q.id === 'arrive');
-  const parts = [
-    a.arrive && `${arriveQ.short?.[a.arrive] || a.arrive} 도착`,
-    a.outdoorWait && (a.outdoorWait === '야외에서는 서지 않았다' ? '야외 대기 없음' : `야외 ${a.outdoorWait}`),
-    a.felt,
-  ].filter(Boolean);
-  return parts.length ? `지난번: ${parts.join(' · ')}` : '';
+// ---------- 3번 '지난 기록 보기' 접는 카드 ----------
+const NO_OUTDOOR = '야외에서는 서지 않았다';
+const monthOf = (date) => (date ? `${Number(date.slice(5, 7))}월` : '');
+// 접힌 줄의 "그날 ○°": 대기 시간대 최저 기온, 야외 대기가 없으면 하루 최저
+function obsHeadline(o) {
+  if (!o || o.status !== 'ok') return '그날 기온 기록 없음';
+  if (o.window && o.minTa !== null) return `그날 ${o.minTa}°`;
+  if (o.day) return `그날 하루 최저 ${o.day.min}°`;
+  return '그날 기온 기록 없음';
 }
-// 행사 데이터에 없는 입장 방식·음료 반입을 지난 후기에서 (출처 표시)
-function reviewInfoLines(ev) {
-  return INFO_FROM_REVIEW.map((info) => {
-    if (ev[info.eventField]) return `${info.label}: ${ev[info.eventField]}`;
-    const r = seriesReviews(ev).find((x) => x.answers?.[info.question] && !info.skip.includes(x.answers[info.question]));
-    return r ? `${info.label}(지난 후기): ${r.answers[info.question]}` : null;
-  }).filter(Boolean);
+// 체감 표시: 체감 계산 조건 밖이면(=기온 그대로) 같은 숫자를 두 번 쓰지 않는다
+const feelsPart = (f) => (!f ? '' : f.kind === '체감' ? `, 체감 ${f.value}°` : ', 체감은 계산 조건 밖');
+// 펼친 내용의 그날 날씨 줄들(관측 기준·관측소 이름·주변 범위 포함)
+function obsLines(o) {
+  if (!o) return ['관측 기록을 불러오는 중이에요.'];
+  if (o.status !== 'ok') return [o.message, o.station?.label].filter(Boolean);
+  const day = o.day ? `하루 ${o.day.min}~${o.day.max}°(정시 관측 기준)` : '하루 기온 기록 없음';
+  const lines = [];
+  if (o.noOutdoor) lines.push(`야외 대기 없음 · ${day}`);
+  else if (o.window) {
+    lines.push(`${o.window.label} 기온 ${o.minTa ?? '기록 없음'}°${feelsPart(o.minFeels)} · ${day}`);
+  } else lines.push(day);
+  lines.push(o.station.label);
+  const rg = o.window ? o.neighbors?.windowMinTa : o.neighbors?.dayMin;
+  if (rg) lines.push(`주변 관측소 범위 ${rg.min}° ~ ${rg.max}° (${rg.stations.map((s) => s.name).join('·')})`);
+  return lines;
+}
+function recordDetail(r) {
+  const a = r.answers || {};
+  const rows = [];
+  const add = (label, value) => { if (value) rows.push(`<div class="rec-qa"><span class="muted">${esc(label)}</span><span>${esc(value)}</span></div>`); };
+  rows.push(`<div class="rec-qa"><span class="muted">그날 날씨 (관측)</span>${obsLines(r.observed).map((l, i) => `<span class="${i ? 'muted' : ''}">${esc(l)}</span>`).join('')}</div>`);
+  const openPart = /^\d{2}:\d{2}$/.test(a.openTime || '') ? `${a.openTime} 개장(후기)` : a.openTime === '모름' ? '개장 시각 모름(후기)' : '';
+  add('개장 · 도착', [openPart, a.arrive && `${a.arrive} 도착`].filter(Boolean).join(' · '));
+  const outdoor = a.outdoorWait === NO_OUTDOOR ? '야외 대기 없음' : a.outdoorWait ? `야외 ${a.outdoorWait}${a.outdoorPlace ? `(${a.outdoorPlace})` : ''}` : '';
+  const indoor = a.indoorWait === '실내에서는 서지 않았다' ? '실내 대기 없음' : a.indoorWait ? `실내 ${a.indoorWait}` : '';
+  add('대기', [outdoor, indoor].filter(Boolean).join(' · '));
+  add('느낌', a.felt);
+  add('아쉬웠던 것', (a.missed || []).join(', '));
+  add('짐이 된 것', (a.burden || []).join(', '));
+  add('다음엔', a.next);
+  const info = INFO_FROM_REVIEW.filter((i) => a[i.question] && !i.skip.includes(a[i.question])).map((i) => `${i.label} ${a[i.question]}`);
+  add('입장 방식 · 음료 반입 (후기)', info.join(' · '));
+  add('메모', a.memo);
+  return rows.join('');
+}
+
+// 이번 예보 vs 지난번 관측 (비교 계산은 대표 관측소 값으로만)
+function diffSentence(prefix, now, past) {
+  const diff = Math.round((now - past) * 10) / 10;
+  if (diff <= -3) return `${prefix}지난번보다 ${Math.abs(diff)}° 더 추워요 → 한 겹 더 챙기세요`;
+  if (diff >= 3) return `${prefix}지난번보다 ${diff}° 따뜻해요`;
+  return `${prefix}지난번과 비슷해요 (${diff > 0 ? '+' : ''}${diff}°)`;
+}
+// 비교는 기온 대 기온으로 통일(예보·관측 모두 기온이 있다). 체감은 숫자만 참고로 옆에.
+function compareBlock(ev, r) {
+  const o = r.observed;
+  const head = '<div class="label">이번 예보와 비교</div>';
+  // 비교 결과: 굵게 / 비교할 수 없을 때: 작은 회색 글씨
+  const out = (main, ...notes) => `<div class="compare">${head}<div class="strong">${esc(main)}</div>${notes.filter(Boolean).map((n) => `<div class="muted">${esc(n)}</div>`).join('')}</div>`;
+  const cannot = (msg) => `<div class="compare">${head}<div class="muted">${esc(msg)}</div></div>`;
+  // 관측 전 안내("관측 기록은 ○/○ 오전 10시 이후 채워져요")는 위 '그날 날씨'에 한 번만 나오므로 여기선 반복하지 않는다
+  if (!o || o.status !== 'ok') return cannot('지난번 관측 기록이 없어 비교할 수 없어요.');
+  const f = state.forecast;
+  if (state.loading && !f) return cannot('이번 예보를 불러오는 중이에요.');
+  if (!f?.data) {
+    if (f?.error?.code === 'TOO_FAR') return cannot('이번 예보는 D-10부터 비교할 수 있어요.');
+    return cannot('이번 예보를 불러오지 못해 비교할 수 없어요.');
+  }
+  const d = f.data;
+  const pastDay = o.day?.min ?? null;
+  const pastDayNote = `지난번: ${fmtDate(o.date)} 하루 최저 기온 ${pastDay}°(정시 관측, ${o.station.label})`;
+  // 중기예보: 하루 최저기온 vs 지난번 하루 최저 기온
+  if (d.type === 'mid') {
+    if (d.day.taMin === null || pastDay === null) return cannot('하루 최저 기온 값이 없어 비교할 수 없어요.');
+    return out(diffSentence('하루 최저 기온 기준 ', d.day.taMin, pastDay), `이번: ${fmtDate(d.date)} 최저기온 ${d.day.taMin}°(중기예보 ${fmtIssued(d.issuedAt)})`, pastDayNote);
+  }
+  // 단기예보: 하루 최저 기온(TMN, 없으면 시간별 예보 최저)
+  const temps = d.hourly.map((h) => h.tmp).filter((v) => v !== null);
+  const nowDay = d.daily.tmn ?? (temps.length ? Math.min(...temps) : null);
+  const nowDayNote = `이번: ${fmtDate(d.date)} 하루 최저 기온 ${nowDay}°(단기예보 ${d.daily.tmn !== null ? '최저기온' : '시간별 예보 중 최저'}, ${fmtIssued(d.issuedAt)})`;
+  const dayCompare = (...extra) => (nowDay === null || pastDay === null
+    ? cannot('하루 최저 기온 값이 없어 비교할 수 없어요.')
+    : out(diffSentence('하루 최저 기온 기준 ', nowDay, pastDay), ...extra, nowDayNote, pastDayNote));
+  if (o.noOutdoor) return dayCompare('지난번은 야외 대기가 없어 하루 최저 기온으로만 비교해요.');
+  if (!state.arrival) return dayCompare('도착 시각을 고르면 대기 시간대로 더 정확히 비교해요.');
+  if (!o.window || o.minTa === null) return dayCompare('지난번 대기 시간대 기록이 없어 하루 최저 기온으로 비교해요.');
+  const ww = waitWeather(ev);
+  if (!ww.ok) return dayCompare(ww.reason);
+  const rows = waitRows(ev, d.hourly).rows.filter((h) => h.tmp !== null);
+  if (!rows.length) return dayCompare('이번 대기 시간대 기온 값이 없어 하루 최저 기온으로 비교해요.');
+  const nowTa = Math.min(...rows.map((h) => h.tmp));
+  const feelsRef = (f) => (!f ? '없음' : f.kind === '체감' ? `${f.value}°` : '계산 조건 밖');
+  return out(
+    diffSentence('대기 시간대 최저 기온 기준 ', nowTa, o.minTa),
+    `이번: ${ww.label} 최저 기온 ${nowTa}°(${d.source} ${fmtIssued(d.issuedAt)})`,
+    `지난번: ${fmtDate(o.date)} ${o.window.label} 최저 기온 ${o.minTa}°(정시 관측, ${o.station.label})`,
+    `참고 체감: 이번 ${feelsRef(ww.w.minFeels)} · 지난번 ${feelsRef(o.minFeels)}`,
+  );
+}
+
+function pastRecordCard(ev) {
+  const list = previousReviews(ev);
+  if (!list.length) return '';
+  const [latest, ...older] = list;
+  const a = latest.answers || {};
+  const feel = a.felt || (a.outdoorWait === NO_OUTDOOR ? '야외 대기 없음' : '느낌 기록 없음');
+  const head = `${state.pastOpen ? '▾' : '▸'} 지난 기록 보기 · ${latest.eventName} (${monthOf(latest.visitDate || latest.observed?.date)}) · ${obsHeadline(latest.observed)} · ${feel}`;
+  let html = `<div class="box past-card">
+      <button type="button" class="rec-head" data-past-toggle aria-expanded="${!!state.pastOpen}">${esc(head)}</button>`;
+  if (state.pastOpen) {
+    html += `<div class="rec-body">
+        <div class="muted">내 후기 기록이에요(공식 행사 정보가 아니에요).</div>
+        ${recordDetail(latest)}
+        ${compareBlock(ev, latest)}`;
+    if (older.length) {
+      html += `<button type="button" class="link" data-past-more>${state.pastMore ? '이전 기록 접기' : `이전 기록 ${older.length}개 더 보기`}</button>`;
+      if (state.pastMore) {
+        for (const r of older) {
+          html += `<div class="past-older"><div class="strong">${esc(r.eventName)} (${esc(monthOf(r.visitDate || r.observed?.date))}) · ${esc(obsHeadline(r.observed))} · ${esc(r.answers?.felt || '')}</div>${recordDetail(r)}</div>`;
+        }
+      }
+    }
+    html += '</div>';
+  }
+  return html + '</div>';
 }
 // '없어서 아쉬웠던 것' 보기 → 체크리스트 항목 이름 (연결표, 행사 종류별)
 function missedToItems(label, kind) {
@@ -1135,6 +1268,9 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (e.target.closest('[data-review-save]')) { saveReview(); render(); return; }
+  // 3번 '지난 기록 보기' 펼치기 / 이전 기록 더 보기
+  if (e.target.closest('[data-past-toggle]')) { state.pastOpen = !state.pastOpen; render(); return; }
+  if (e.target.closest('[data-past-more]')) { state.pastMore = !state.pastMore; render(); return; }
   const tg = e.target.closest('[data-review-toggle]');
   if (tg) { state.openReview = state.openReview === tg.dataset.reviewToggle ? null : tg.dataset.reviewToggle; state.confirmDelete = null; render(); return; }
   const ed = e.target.closest('[data-review-edit]');

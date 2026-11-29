@@ -135,3 +135,11 @@ input[type="text"] { flex: 1; min-width: 0; }
 .rec-body { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--gray-2); display: grid; gap: 4px; }
 .rec-qa { display: grid; }
 .opts input[type="time"] { padding: 6px 10px; }
+
+/* 3번 '지난 기록 보기': 공식 행사 카드와 구분되도록 점선 테두리 */
+.past-card { border-style: dashed; }
+.compare { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--black); }
+.past-older { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--gray-2); display: grid; gap: 4px; }
+/* 4번 '내 기록 있음' 배지 */
+.badge { display: inline-block; border: 1px solid var(--black); font-size: 11px; font-weight: 400; padding: 0 6px; margin-left: 4px; vertical-align: middle; }
+.btn.is-selected .badge { border-color: var(--white); }
