@@ -1,6 +1,8 @@
 // 웨잇킷 화면 코드 — 브라우저는 /api/... 만 부르고, 인증키는 전혀 다루지 않는다.
 import { EVENTS } from '../data/events.js';
-import { QUESTIONS, MISSED_TO_CHECKLIST, INFO_FROM_REVIEW } from '../data/review.js';
+import { QUESTIONS, MISSED_TO_CHECKLIST, INFO_FROM_REVIEW, OBSERVED_WINDOW } from '../data/review.js';
+import { feelsLike } from './feels.js';
+import { getObservedAround, neighborRange, minTaBetween, dayRange } from './observed.js';
 import {
   GROUP_TITLES, WEATHER_HOURS_WITHOUT_OPEN, WEATHER_RULES, WAIT_RULES, KIND_LABELS, KIND_ITEMS, COMMON_ITEMS,
   ITEM_NOTES, LEAVE_RULES, ITEM_LEVELS, COMMON_WHY,
@@ -737,14 +739,23 @@ function draftFor(ev) {
   }
   return state.draft;
 }
-const visibleQuestions = (a) => QUESTIONS.filter((q) => !(q.hideWhen && q.hideWhen(a)));
+const visibleQuestions = (a, ev) => QUESTIONS.filter((q) => !(q.hideWhen && q.hideWhen(a, ev)));
 const answered = (q, a) => (q.type === 'multi' ? (a[q.id] || []).length > 0 : !!a[q.id]);
-const missingRequired = (a) => visibleQuestions(a).filter((q) => q.required && !answered(q, a));
-const qNumber = (q) => QUESTIONS.indexOf(q) + 1;
+const missingRequired = (a, ev) => visibleQuestions(a, ev).filter((q) => q.required && !answered(q, a));
+// 질문 번호는 화면에 보이는 순서대로
+const qNumber = (q, a, ev) => visibleQuestions(a, ev).indexOf(q) + 1;
+function allEventDays(ev) {
+  const out = [];
+  for (let d = ev.startDate; d <= ev.endDate; d = addDay(d)) out.push(d);
+  return out;
+}
 function optionsOf(q, ev) {
   if (q.optionsFrom === 'checked') return Object.keys(checkData(ev).checked);
+  if (q.optionsFrom === 'eventDays') return allEventDays(ev);
   return q.options || [];
 }
+// 보기 글자(날짜는 보기 좋게)
+const optionLabel = (q, v) => (q.optionsFrom === 'eventDays' ? fmtDate(v) : v);
 function fmtIssued(s) { // "2026-11-30 02:00" → "11/30 02시 발표"
   const m = String(s || '').match(/^\d{4}-(\d{2})-(\d{2}) (\d{2})/);
   return m ? `${Number(m[1])}/${Number(m[2])} ${m[3]}시 발표` : String(s || '');
@@ -760,7 +771,7 @@ function actualShort(a) {
 function answerText(q, a) {
   const v = a[q.id];
   if (q.type === 'multi') return v && v.length ? v.join(', ') : null;
-  return v || null;
+  return v ? optionLabel(q, v) : null;
 }
 
 function page5() {
@@ -779,8 +790,19 @@ function page5() {
       ${d.editing ? '<div class="muted" style="margin-top:4px">이미 쓴 후기가 있어요. 고친 뒤 다시 저장하면 바뀌어요.</div>' : ''}
     </label>`;
 
-  for (const q of visibleQuestions(a)) {
-    const head = `<div class="label">${qNumber(q)}. ${esc(q.label)}${q.required ? ' (필수)' : ''}${q.type === 'multi' ? ' · 여러 개' : ''}</div>${q.help ? `<div class="muted">${esc(q.help)}</div>` : ''}`;
+  for (const q of visibleQuestions(a, ev)) {
+    const head = `<div class="label">${qNumber(q, a, ev)}. ${esc(q.label)}${q.required ? ' (필수)' : ''}${q.type === 'multi' ? ' · 여러 개' : ''}</div>${q.help ? `<div class="muted">${esc(q.help)}</div>` : ''}`;
+    if (q.type === 'time') {
+      // 시각 입력 또는 '모름'
+      const isUnknown = a[q.id] === q.unknown;
+      html += `<div class="box">${head}
+          <div class="opts">
+            <input type="time" id="review-time-${esc(q.id)}" data-time-answer="${esc(q.id)}" value="${isUnknown ? '' : esc(a[q.id] || '')}" aria-label="${esc(q.label)}">
+            <button type="button" class="opt${isUnknown ? ' on' : ''}" aria-pressed="${isUnknown}" data-answer="${esc(q.id)}" data-value="${esc(encodeURIComponent(q.unknown))}">${esc(q.unknown)}</button>
+          </div>
+        </div>`;
+      continue;
+    }
     if (q.type === 'text') {
       html += `<label class="box" style="display:block">${head}
           <input type="text" id="review-memo" maxlength="${q.maxLength || 100}" placeholder="${esc(q.placeholder || '')}" value="${esc(a[q.id] || '')}" autocomplete="off" style="margin-top:6px;width:100%">
@@ -791,14 +813,14 @@ function page5() {
     const sel = (o) => (q.type === 'multi' ? (a[q.id] || []).includes(o) : a[q.id] === o);
     html += `<div class="box">${head}
         ${opts.length
-          ? `<div class="opts">${opts.map((o) => `<button type="button" class="opt${sel(o) ? ' on' : ''}" aria-pressed="${sel(o)}" data-answer="${esc(q.id)}" data-value="${esc(encodeURIComponent(o))}">${esc(o)}</button>`).join('')}</div>`
+          ? `<div class="opts">${opts.map((o) => `<button type="button" class="opt${sel(o) ? ' on' : ''}" aria-pressed="${sel(o)}" data-answer="${esc(q.id)}" data-value="${esc(encodeURIComponent(o))}">${esc(optionLabel(q, o))}</button>`).join('')}</div>`
           : '<div class="muted" style="margin-top:4px">체크한 항목 없음</div>'}
       </div>`;
   }
 
-  const missing = missingRequired(a);
+  const missing = missingRequired(a, ev);
   html += `<button type="button" class="btn strong" data-review-save${missing.length ? ' disabled' : ''}>${d.editing ? '후기 고쳐서 저장' : '후기 저장'}</button>`;
-  if (missing.length) html += `<div class="muted">필수 질문(${missing.map(qNumber).join(', ')}번)에 답하면 저장할 수 있어요.</div>`;
+  if (missing.length) html += `<div class="muted">필수 질문(${missing.map((q) => qNumber(q, a, ev)).join(', ')}번)에 답하면 저장할 수 있어요.</div>`;
 
   // 내 기록
   const list = reviews().slice().sort((x, y) => String(y.savedAt).localeCompare(String(x.savedAt)));
@@ -824,6 +846,7 @@ function page5() {
       } else {
         html += '<div class="muted">예보 기록 없음 (이 기기에서 이 행사의 예보를 본 적이 없어요)</div>';
       }
+      html += observedBlock(r);
       for (const q of QUESTIONS) {
         const t = answerText(q, r.answers);
         if (t) html += `<div class="rec-qa"><span class="muted">${esc(q.label)}</span><span>${esc(t)}</span></div>`;
@@ -844,10 +867,10 @@ function saveReview() {
   const ev = reviewTarget();
   if (!ev) return;
   const d = draftFor(ev);
-  if (missingRequired(d.answers).length) return;
+  if (missingRequired(d.answers, ev).length) return;
   // 숨겨진 질문의 답과 빈 답은 저장하지 않는다
   const answers = {};
-  for (const q of visibleQuestions(d.answers)) {
+  for (const q of visibleQuestions(d.answers, ev)) {
     const v = d.answers[q.id];
     if (q.type === 'multi' ? v && v.length : v) answers[q.id] = typeof v === 'string' ? v.trim() : v;
   }
@@ -857,8 +880,10 @@ function saveReview() {
     eventName: ev.name,
     series: ev.series,
     eventDate: eventDateRange(ev),
+    visitDate: ev.startDate === ev.endDate ? ev.startDate : answers.visitDate, // 관측 기온을 볼 날
     answers,
     forecast: store.get(fsumKey(ev)) || null, // 마지막으로 본 예보 요약. 없으면 '예보 기록 없음'
+    observed: null, // 관측 기온 요약: 저장 직후 채우고, 아직 관측 전이면 나중에 화면을 열 때 채운다
     savedAt: new Date().toISOString(),
   };
   const list = reviews().filter((r) => r.id !== review.id);
@@ -867,6 +892,118 @@ function saveReview() {
   d.editing = true;
   state.openReview = review.id;
   state.reviewMsg = `'${ev.name}' 후기를 저장했어요. 아래 내 기록에서 볼 수 있어요.`;
+  observedTried.delete(review.id);
+  fillObserved(review.id);
+}
+
+// ---------- 후기의 관측 기온 요약 ----------
+// 대기 시간대: 도착 구간 시작 → 개장 시각(답이 있으면) 또는 야외 대기 구간 상한, 최대 OBSERVED_WINDOW.maxHours
+const hhmm = (hours) => `${String(Math.floor(hours)).padStart(2, '0')}:${String(Math.round((hours % 1) * 60)).padStart(2, '0')}`;
+function observedWindow(a) {
+  if (!a.outdoorWait || a.outdoorWait === '야외에서는 서지 않았다') return null;
+  const from = OBSERVED_WINDOW.arriveStart[a.arrive];
+  if (!from) return null;
+  const start = Number(from.slice(0, 2));
+  const limit = start + OBSERVED_WINDOW.maxHours;
+  let end, basis;
+  if (a.openTime && a.openTime !== '모름' && a.openTime > from) {
+    end = Math.min(Number(a.openTime.slice(0, 2)) + Number(a.openTime.slice(3, 5)) / 60, limit);
+    basis = `${a.openTime} 개장까지`;
+  } else {
+    end = start + Math.min(Math.ceil(OBSERVED_WINDOW.outdoorUpperHours[a.outdoorWait] || 1), OBSERVED_WINDOW.maxHours);
+    basis = `야외 대기 ${a.outdoorWait} 기준`;
+  }
+  const to = hhmm(end);
+  return { from, to, label: `${from}~${to}`, basis, overnight: a.arrive === '새벽 6시 이전(전날 밤 포함)' };
+}
+
+async function buildObservedSummary(visitDate, a) {
+  if (!visitDate) return { status: 'error', message: '다녀온 날 정보가 없어요. 후기를 고쳐서 다녀온 날을 골라 주세요.' };
+  const around = await getObservedAround(visitDate, { store });
+  const m = around.main;
+  if (!m.ok) {
+    return { status: m.error?.code === 'NOT_YET' ? 'pending' : 'error', date: visitDate, station: m.station, message: m.error?.message || '관측 기록을 불러오지 못했어요.', code: m.error?.code };
+  }
+  const d = m.data;
+  const month = Number(visitDate.slice(5, 7));
+  const win = observedWindow(a);
+  const out = {
+    status: 'ok',
+    v: OBSERVED_SUMMARY_VERSION,
+    date: visitDate,
+    station: d.station, // 대표 관측소(비교 계산은 이 값으로만)
+    source: d.source,
+    basis: '정시 관측',
+    day: dayRange(d),
+    noOutdoor: a.outdoorWait === '야외에서는 서지 않았다',
+    window: win,
+    minTa: null,
+    minFeels: null,
+    neighbors: {
+      names: around.neighbors.filter((n) => n.ok).map((n) => n.data.station.name),
+      dayMin: neighborRange(around.neighbors, (x) => dayRange(x)?.min ?? null),
+      dayMax: neighborRange(around.neighbors, (x) => dayRange(x)?.max ?? null),
+      windowMinTa: null,
+    },
+  };
+  if (win) {
+    out.minTa = minTaBetween(d, win.from, win.to);
+    const feels = d.hourly.filter((h) => h.time >= win.from && h.time < win.to)
+      .map((h) => ({ time: h.time, ...feelsLike(month, h.ta, h.ws, h.hm) }))
+      .filter((f) => f.value !== null);
+    const low = feels.length ? feels.reduce((x, y) => (y.value < x.value ? y : x)) : null;
+    out.minFeels = low ? { value: low.value, kind: low.method === 'none' ? '기온' : '체감', time: low.time } : null;
+    out.neighbors.windowMinTa = neighborRange(around.neighbors, (x) => minTaBetween(x, win.from, win.to));
+  }
+  return out;
+}
+
+// 관측 요약이 비었거나 아직 관측 전이면 채운다(화면을 열 때마다, 한 번 켤 때 후기마다 한 번만 시도)
+const observedTried = new Set();
+async function fillObserved(id) {
+  if (observedTried.has(id)) return;
+  observedTried.add(id);
+  const r = reviews().find((x) => x.id === id);
+  if (!r) return;
+  const ev = EVENTS.find((e) => e.id === r.eventId);
+  const visitDate = r.visitDate || (ev && ev.startDate === ev.endDate ? ev.startDate : r.answers?.visitDate);
+  const summary = await buildObservedSummary(visitDate, r.answers || {});
+  const list = reviews();
+  const cur = list.find((x) => x.id === id);
+  if (!cur) return;
+  cur.visitDate = visitDate || null;
+  cur.observed = summary;
+  store.set('wk:reviews', list);
+  render();
+}
+// 계산 방식(체감 공식 등)이 바뀌면 이 번호를 올린다 → 예전 번호로 저장된 요약은 다시 계산(관측값은 저장돼 있어 서버를 다시 부르지 않음)
+// 2: 여름 체감은 기온 25° 이상에서만 적용
+const OBSERVED_SUMMARY_VERSION = 2;
+function fillPendingObserved() {
+  for (const r of reviews()) {
+    if (!r.observed || r.observed.status !== 'ok' || r.observed.v !== OBSERVED_SUMMARY_VERSION) fillObserved(r.id);
+  }
+}
+
+const nRange = (rg) => (rg ? `${rg.min}° ~ ${rg.max}°` : null);
+function observedBlock(r) {
+  const o = r.observed;
+  let html = '<div class="label" style="margin-top:6px">관측 기록</div>';
+  if (!o) return `${html}<div class="muted">관측 기록을 불러오는 중이에요.</div>`;
+  if (o.status !== 'ok') return `${html}<div class="muted">${esc(o.message)}</div>${o.station ? `<div class="muted">${esc(o.station.label)}</div>` : ''}`;
+  const day = o.day ? `하루 ${o.day.min}~${o.day.max}°(정시 관측 기준)` : '하루 기온 기록 없음';
+  if (o.noOutdoor) {
+    html += `<div>야외 대기 없음 · ${esc(day)}</div>`;
+  } else if (o.window) {
+    html += `<div>${esc(fmtDate(o.date))} ${esc(o.window.label)} 기온 최저 ${o.minTa ?? '기록 없음'}°${o.minFeels ? `, ${esc(o.minFeels.kind)} 최저 ${o.minFeels.value}°` : ''} · ${esc(day)}</div>
+      <div class="muted">계산한 시간대: ${esc(o.window.label)} (${esc(o.window.basis)})${o.window.overnight ? ' · 전날 밤 도착도 05시부터 계산' : ''}</div>`;
+  } else {
+    html += `<div>${esc(day)}</div><div class="muted">도착 시각 답이 없어 대기 시간대는 계산하지 않았어요.</div>`;
+  }
+  html += `<div class="muted">${esc(o.station.label)}</div>`;
+  const rg = o.window ? o.neighbors?.windowMinTa : o.neighbors?.dayMin;
+  if (rg) html += `<div class="muted">주변 관측소 범위 ${esc(nRange(rg))} (${esc(rg.stations.map((s) => s.name).join('·'))}, ${o.window ? '같은 시간대 최저 기온' : '하루 최저'})</div>`;
+  return html;
 }
 
 // ---------- 예보 요약 저장(후기에 함께 남길 '마지막으로 본 예보') ----------
@@ -984,7 +1121,7 @@ document.addEventListener('click', (e) => {
     const d = draftFor(ev);
     const q = QUESTIONS.find((x) => x.id === ans.dataset.answer);
     const v = decodeURIComponent(ans.dataset.value);
-    if (q.type === 'single') {
+    if (q.type === 'single' || q.type === 'time') { // time 질문의 '모름' 버튼도 하나 고르기처럼
       d.answers[q.id] = d.answers[q.id] === v ? undefined : v; // 한 번 더 누르면 선택 해제
     } else {
       let arr = d.answers[q.id] || [];
@@ -1081,9 +1218,17 @@ document.addEventListener('change', (e) => {
 });
 // 5번: 한 줄 메모는 입력할 때마다 답에 넣는다(다시 그리지 않아 커서·저장 버튼 클릭이 끊기지 않음)
 document.addEventListener('input', (e) => {
-  if (e.target.id !== 'review-memo') return;
   const ev = reviewTarget();
-  if (ev) draftFor(ev).answers.memo = e.target.value;
+  if (!ev) return;
+  if (e.target.id === 'review-memo') {
+    draftFor(ev).answers.memo = e.target.value;
+  } else if (e.target.dataset?.timeAnswer) {
+    // 개장 시각 입력: 값을 넣으면 '모름' 선택은 풀린다(다시 그리지 않고 버튼 표시만 바꿈)
+    const id = e.target.dataset.timeAnswer;
+    draftFor(ev).answers[id] = e.target.value || undefined;
+    const unknownBtn = e.target.parentElement?.querySelector(`[data-answer="${id}"]`);
+    if (unknownBtn && e.target.value) { unknownBtn.classList.remove('on'); unknownBtn.setAttribute('aria-pressed', 'false'); }
+  }
 });
 
 // ---------- 시작: 3번 화면 ----------
@@ -1091,3 +1236,4 @@ dropExpiredSelection();
 render();
 requestAnimationFrame(() => goTo(START_PAGE, false));
 loadWeather();
+fillPendingObserved(); // 아직 관측 전이었던 후기의 관측 기온을 채운다

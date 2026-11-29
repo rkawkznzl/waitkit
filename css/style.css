@@ -134,3 +134,4 @@ input[type="text"] { flex: 1; min-width: 0; }
 .rec-head { border: 0; background: none; font: inherit; color: inherit; text-align: left; width: 100%; padding: 0; cursor: pointer; }
 .rec-body { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--gray-2); display: grid; gap: 4px; }
 .rec-qa { display: grid; }
+.opts input[type="time"] { padding: 6px 10px; }

@@ -12,7 +12,17 @@ import { WATER } from './checklist.js';
 
 const WAIT_OPTIONS = ['30분 미만', '30분~1시간', '1~2시간', '2~3시간', '3~5시간', '5시간 이상'];
 
+// hideWhen(answers, event): 두 번째 인자로 행사 정보를 받는다(여러 날 행사 여부 등)
 export const QUESTIONS = [
+  {
+    id: 'visitDate',
+    label: '어느 날 다녀왔나요?',
+    help: '그날의 관측 기온을 함께 기록해요.',
+    type: 'single',
+    required: true,
+    optionsFrom: 'eventDays', // 행사 기간의 날짜들
+    hideWhen: (a, ev) => !ev || ev.startDate === ev.endDate, // 하루짜리 행사에서는 묻지 않는다
+  },
   {
     id: 'arrive',
     label: '행사장에 몇 시에 도착했나요?',
@@ -22,12 +32,27 @@ export const QUESTIONS = [
     short: { '새벽 6시 이전(전날 밤 포함)': '새벽 6시 이전' },
   },
   {
+    id: 'openTime',
+    label: '그날 개장 시각은?',
+    type: 'time', // 시각 입력 또는 '모름'
+    required: false,
+    unknown: '모름',
+  },
+  {
     id: 'outdoorWait',
     label: '야외에서 줄 선 시간은 모두 합쳐 어느 정도였나요?',
     help: '천막·지붕 아래라도 건물 밖이면 야외예요.',
     type: 'single',
     required: true,
     options: ['야외에서는 서지 않았다', ...WAIT_OPTIONS],
+  },
+  {
+    id: 'outdoorPlace',
+    label: '야외에서 기다린 곳은?',
+    type: 'single',
+    required: false,
+    options: ['지붕 없는 곳', '천막·지붕 아래'],
+    hideWhen: (a) => !a.outdoorWait || a.outdoorWait === '야외에서는 서지 않았다',
   },
   {
     id: 'indoorWait',
@@ -125,3 +150,26 @@ export const INFO_FROM_REVIEW = [
   { question: 'entry', eventField: 'entry', label: '입장 방식', skip: ['잘 모르겠음'] },
   { question: 'drink', eventField: 'drink', label: '음료 반입', skip: ['모름'] },
 ];
+
+// 후기 저장 때 함께 남기는 '관측 기온 요약'의 대기 시간대 계산 규칙
+// - 시작: 도착 구간의 시작 시각 (새벽 6시 이전·전날 밤은 05시부터)
+// - 끝: 그날 개장 시각(답이 있고 시작보다 늦으면) 또는 '야외에서 줄 선 시간' 구간의 상한. 최대 MAX_HOURS 시간
+// - 야외에서 서지 않았다면 대기 시간대는 계산하지 않고 하루 최저·최고만 남긴다
+export const OBSERVED_WINDOW = {
+  arriveStart: {
+    '새벽 6시 이전(전날 밤 포함)': '05:00',
+    '오전 6~8시': '06:00',
+    '오전 8~10시': '08:00',
+    '오전 10시~정오': '10:00',
+    '정오 이후': '12:00',
+  },
+  outdoorUpperHours: {
+    '30분 미만': 0.5,
+    '30분~1시간': 1,
+    '1~2시간': 2,
+    '2~3시간': 3,
+    '3~5시간': 5,
+    '5시간 이상': 6,
+  },
+  maxHours: 6,
+};
