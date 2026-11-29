@@ -1,5 +1,8 @@
 // 웨잇킷 화면 코드 — 브라우저는 /api/... 만 부르고, 인증키는 전혀 다루지 않는다.
 import { EVENTS } from '../data/events.js';
+import {
+  GROUP_TITLES, WEATHER_HOURS_WITHOUT_OPEN, WEATHER_RULES, WAIT_RULES, KIND_LABELS, KIND_ITEMS, COMMON_ITEMS,
+} from '../data/checklist.js';
 
 const HOURS_TO_SHOW = 6; // 도착 시각부터 1시간 간격으로 보여 줄 시간 수
 const START_PAGE = 3;
@@ -138,6 +141,8 @@ async function loadWeather() {
     fetchApi(`/api/air?date=${date}`, `wk:cache:air:${date}`, (d) => d.ok),
   ]);
   // 미세먼지는 예보/현재가 따로 실패할 수 있어 부분별로 마지막 성공 값을 합친다
+  // 시간별 값은 항상 시간순으로(저장된 예전 응답 대비)
+  if (forecast.data?.hourly) forecast.data.hourly.sort((a, b) => a.time.localeCompare(b.time));
   state.forecast = forecast;
   state.air = mergeAir(air, date);
   state.loading = false;
@@ -262,6 +267,187 @@ function maxPcp(hourly) {
   return wet.reduce((a, b) => ((b.order ?? b.mm ?? 0) > (a.order ?? a.mm ?? 0) ? b : a));
 }
 
+// ---------- 대기 시간대 날씨 요약 (메인 '비 있음'·우산/우비 한 줄·체크리스트가 함께 쓴다) ----------
+// 대기 시간대 = 도착 ~ 개장(개장 시각이 있을 때), 없으면 도착부터 WEATHER_HOURS_WITHOUT_OPEN 시간
+function waitRows(ev, hourly) {
+  const open = openInput(ev);
+  const wait = waitMinutes(ev);
+  if (open && wait > 0) {
+    return { rows: hourly.filter((h) => h.time >= state.arrival && h.time < open), label: `${state.arrival}~${open} 대기` };
+  }
+  if (open && wait === 0) {
+    return { rows: hourly.filter((h) => h.time >= state.arrival).slice(0, 1), label: `${state.arrival} 도착(개장 후)` };
+  }
+  return {
+    rows: hourly.filter((h) => h.time >= state.arrival).slice(0, WEATHER_HOURS_WITHOUT_OPEN),
+    label: `${state.arrival}부터 ${WEATHER_HOURS_WITHOUT_OPEN}시간(개장 시각 없음)`,
+  };
+}
+const GRADE_ORDER = ['좋음', '보통', '나쁨', '매우나쁨'];
+function dustSummary() {
+  const f = state.air?.forecast?.data;
+  if (!f) return null;
+  const list = [['PM10', f.pm10?.grade], ['PM2.5', f.pm25?.grade]].filter(([, g]) => g);
+  if (!list.length) return null;
+  const [type, grade] = list.reduce((a, b) => (GRADE_ORDER.indexOf(b[1]) > GRADE_ORDER.indexOf(a[1]) ? b : a));
+  return { type, grade };
+}
+const precipKindText = (label) => label.replace(/ 있음$/, '');
+
+/** → { ok: true, w, label, source } 또는 { ok: false, reason } */
+function waitWeather(ev) {
+  const r = state.forecast;
+  if (state.loading && !r) return { ok: false, reason: '날씨를 불러오는 중이에요.' };
+  if (!r?.data) return { ok: false, reason: `날씨를 불러오지 못했어요. 이유: ${r?.error?.message || '알 수 없는 오류'}` };
+  const d = r.data;
+  const source = `${d.source} ${d.issuedAt} 발표${r.stale ? '(마지막으로 받은 값)' : ''}`;
+  const dust = dustSummary();
+
+  if (d.type === 'mid') {
+    const x = d.day;
+    const pops = [['오전', x.rnStAm], ['오후', x.rnStPm], ['하루', x.rnSt]].filter(([, v]) => v !== null);
+    const top = pops.length ? pops.reduce((a, b) => (b[1] > a[1] ? b : a)) : null;
+    const wfs = [['오전', x.wfAm], ['오후', x.wfPm], ['하루', x.wf]].filter(([, v]) => v);
+    const rainy = wfs.filter(([, v]) => /비|소나기/.test(v));
+    const snowy = wfs.filter(([, v]) => /눈/.test(v));
+    const wet = [...new Set([...rainy, ...snowy].map(([t]) => t))];
+    const kind = rainy.length && snowy.length ? '비·눈' : snowy.length ? '눈' : '비';
+    return {
+      ok: true,
+      label: '하루 전체(중기예보라 시간별 값 없음)',
+      source,
+      w: {
+        minFeels: x.taMin !== null ? { value: x.taMin, time: '하루 최저', kind: '기온' } : null,
+        maxFeels: x.taMax !== null ? { value: x.taMax, time: '하루 최고', kind: '기온' } : null,
+        range: x.taMax !== null && x.taMin !== null ? { max: x.taMax, min: x.taMin } : null,
+        maxPop: top ? { value: top[1], time: top[0] } : null,
+        precip: wet.length ? { kind, detail: wet.join('·'), hours: null } : null,
+        snow: snowy.length > 0,
+        maxPcp: null,
+        dust,
+      },
+    };
+  }
+
+  if (!state.arrival) return { ok: false, reason: '메인 화면에서 도착 예정 시각을 고르면 대기 시간대 날씨로 판단해요.' };
+  const { rows, label } = waitRows(ev, d.hourly);
+  if (!rows.length) return { ok: false, reason: `${label} 예보 값이 없어요.` };
+
+  const feels = rows.filter((h) => h.feels?.value !== null && h.feels?.value !== undefined)
+    .map((h) => ({ value: h.feels.value, time: h.time, kind: h.feels.method === 'none' ? '기온' : '체감' }));
+  const pops = rows.filter((h) => h.pop !== null);
+  const topPop = pops.length ? pops.reduce((a, b) => (b.pop > a.pop ? b : a)) : null;
+  const ps = precipSummary(rows);
+  const top = maxPcp(rows);
+  const topRow = top && rows.find((h) => h.pcp === top);
+  // 일교차: 기상청 최고·최저(TMX·TMN). 없으면 그날 시간별 기온에서
+  const temps = d.hourly.map((h) => h.tmp).filter((v) => v !== null);
+  const range = d.daily.tmx !== null && d.daily.tmn !== null
+    ? { max: d.daily.tmx, min: d.daily.tmn }
+    : temps.length ? { max: Math.max(...temps), min: Math.min(...temps) } : null;
+
+  return {
+    ok: true,
+    label,
+    source,
+    w: {
+      minFeels: feels.length ? feels.reduce((a, b) => (b.value < a.value ? b : a)) : null,
+      maxFeels: feels.length ? feels.reduce((a, b) => (b.value > a.value ? b : a)) : null,
+      range,
+      maxPop: topPop ? { value: topPop.pop, time: topPop.time } : null,
+      precip: ps ? { kind: precipKindText(ps.label), detail: ps.detail, hours: rows.filter((h) => precipOf(h)).length } : null,
+      snow: rows.some((h) => ['눈', '비/눈'].includes(precipOf(h))),
+      maxPcp: top ? { text: top.text, intensity: top.intensity, mm: top.order ?? top.mm ?? 0, time: topRow?.time } : null,
+      dust,
+    },
+  };
+}
+
+// 메인: 대기 시간대 비·눈 + 우산/우비 한 줄
+function rainBox(ev) {
+  const ww = waitWeather(ev);
+  if (!ww.ok) return `<div class="box"><div class="label">대기 시간대 비·우산</div><div class="muted">${esc(ww.reason)}</div></div>`;
+  const w = ww.w;
+  const coat = WEATHER_RULES.find((r) => r.items.includes('우비'));
+  const umb = WEATHER_RULES.find((r) => r.items.includes('우산'));
+  let gear;
+  if (coat?.when(w)) gear = `우비 필요 — ${coat.why(w)}`;
+  else if (umb?.when(w)) gear = `우산 필요 — ${umb.why(w)}`;
+  else gear = `우산·우비 필요 없음 — 강수확률 최대 ${w.maxPop ? `${w.maxPop.value}%` : '없음'}, 비·눈 없음`;
+  return `<div class="box">
+      <div class="label">대기 시간대 비·우산 · ${esc(ww.label)}</div>
+      <div>${w.precip ? `${esc(w.precip.kind)} 있음 (${esc(w.precip.detail)})` : '비·눈 없음'}</div>
+      <div class="strong">${esc(gear)}</div>
+    </div>`;
+}
+
+// ---------- 체크리스트 ----------
+const checkKey = (ev) => `wk:check:${ev.id}`;
+function checkData(ev) {
+  const d = store.get(checkKey(ev)) || {};
+  return { checked: d.checked || {}, custom: Array.isArray(d.custom) ? d.custom : [] };
+}
+function saveCheckData(ev, data) {
+  store.set(checkKey(ev), data);
+}
+function reviews() {
+  const list = store.get('wk:reviews');
+  return Array.isArray(list) ? list : [];
+}
+
+function buildChecklist(ev) {
+  const seen = new Map();
+  const groups = [];
+  const group = (key) => { const g = { key, title: GROUP_TITLES[key], items: [], reason: null, note: null }; groups.push(g); return g; };
+  const add = (g, text, why = '') => {
+    if (seen.has(text)) { // 다른 묶음에 이미 있으면 이유만 덧붙인다
+      const e = seen.get(text);
+      if (why && !e.why.includes(why)) e.why = e.why ? `${e.why} · ${why}` : why;
+      return;
+    }
+    const e = { text, why };
+    seen.set(text, e);
+    g.items.push(e);
+  };
+
+  // 1) 날씨 때문에
+  const gw = group('weather');
+  const ww = waitWeather(ev);
+  if (!ww.ok) gw.reason = ww.reason;
+  else {
+    for (const rule of WEATHER_RULES) if (rule.when(ww.w)) for (const item of rule.items) add(gw, item, rule.why(ww.w));
+    gw.note = `${ww.label} 기준 · ${ww.source}`;
+    if (!gw.items.length) gw.reason = '날씨 때문에 더 챙길 것은 없어요.';
+  }
+
+  // 2) 대기 시간 때문에
+  const gt = group('wait');
+  const wait = waitMinutes(ev);
+  if (!openInput(ev)) gt.reason = '개장 시각을 입력하면 계산해요.';
+  else if (!state.arrival) gt.reason = '도착 예정 시각을 고르면 계산해요.';
+  else {
+    for (const rule of WAIT_RULES) if (wait >= rule.minHours * 60) for (const item of rule.items) add(gt, item, `대기 ${fmtWait(wait)}`);
+    if (!gt.items.length) gt.reason = `대기 ${fmtWait(wait)} — 더 챙길 것은 없어요.`;
+  }
+
+  // 3) 행사 때문에
+  const ge = group('event');
+  for (const item of KIND_ITEMS[ev.kind] || []) add(ge, item, KIND_LABELS[ev.kind] || ev.kind);
+  for (const item of COMMON_ITEMS) add(ge, item, '모든 행사 공통');
+
+  // 4) 지난 기록에서: 같은 series 행사 후기의 '없어서 아쉬웠던 것'
+  const gh = group('history');
+  const past = reviews().filter((r) => r.series === ev.series);
+  for (const r of past) for (const item of r.answers?.missed || []) add(gh, item, `${r.eventName} 후기: 없어서 아쉬웠음`);
+  if (!gh.items.length) gh.reason = past.length ? '지난 후기에 아쉬웠던 것이 없어요.' : '같은 시리즈의 지난 후기가 없어요.';
+
+  // 직접 추가
+  const gc = group('custom');
+  for (const item of checkData(ev).custom) add(gc, item, '');
+
+  return groups;
+}
+
 // ---------- 3번: 메인 ----------
 function page3() {
   const ev = currentEvent();
@@ -289,7 +475,7 @@ function page3() {
         ${staleNote(r, d.issuedAt)}
       </div>
       <div class="box">D-3부터 시간별 날씨 제공</div>
-      ${arrivalBox(ALL_HOURS)}${openBox(ev)}`;
+      ${rainBox(ev)}${arrivalBox(ALL_HOURS)}${openBox(ev)}`;
   }
 
   // 단기예보: 하루 요약
@@ -303,13 +489,13 @@ function page3() {
       <div class="strong">${esc(orNone(ref?.tmp, '°C'))} · ${esc(ref?.weather || '없음')}</div>
       <div class="muted">${esc(ref?.time || '')} 기준</div>
       <div>최고 ${esc(orNone(d.daily.tmx, '°C'))} / 최저 ${esc(orNone(d.daily.tmn, '°C'))}</div>
-      <div>${rain ? `${esc(rain.label)} (${esc(rain.detail)})` : '비·눈 없음'}</div>
-      <div>최대 강수확률 ${pops.length ? `${Math.max(...pops)}%` : '없음'}</div>
-      <div>최대 시간당 강수량 ${topPcp ? esc(pcpText(topPcp)) : '강수없음'}</div>
+      <div>하루 ${rain ? `${esc(rain.label)} (${esc(rain.detail)})` : '비·눈 없음'}</div>
+      <div>하루 최대 강수확률 ${pops.length ? `${Math.max(...pops)}%` : '없음'}</div>
+      <div>하루 최대 시간당 강수량 ${topPcp ? esc(pcpText(topPcp)) : '강수없음'}</div>
       <div class="muted">${esc(d.source)} · ${esc(d.issuedAt)} 발표</div>
       ${staleNote(r, d.issuedAt)}
     </div>`;
-  html += arrivalBox(d.hourly.map((h) => h.time)) + openBox(ev);
+  html += arrivalBox(d.hourly.map((h) => h.time)) + openBox(ev) + rainBox(ev);
 
   if (state.arrival) {
     const rows = hoursFrom(d.hourly, state.arrival);
@@ -419,7 +605,49 @@ function page4() {
   return html;
 }
 
-// ---------- 1번, 5번 ----------
+// ---------- 1번: 체크리스트 ----------
+function page1() {
+  const ev = currentEvent();
+  let html = '<h1 class="page-title">체크리스트</h1>';
+  if (!ev) return html + pickEventBox();
+  const groups = buildChecklist(ev);
+  const { checked } = checkData(ev);
+  const all = groups.flatMap((g) => g.items);
+  const done = all.filter((i) => checked[i.text]).length;
+  const open = openInput(ev);
+  html += `<div class="box">
+      <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}</span><span class="strong">${done} / ${all.length} 챙김</span></div>
+      <div class="muted">${esc(fmtDate(weatherDate(ev)))} · 도착 ${esc(state.arrival || '미정')} · 개장 ${esc(open || '미정')}</div>
+    </div>`;
+  const row = (i, removable) => `<div class="check">
+      <input type="checkbox" id="c-${esc(encodeURIComponent(i.text))}" data-check="${esc(encodeURIComponent(i.text))}"${checked[i.text] ? ' checked' : ''}>
+      <label for="c-${esc(encodeURIComponent(i.text))}"><span>${esc(i.text)}</span>${i.why ? `<span class="muted why">${esc(i.why)}</span>` : ''}</label>
+      ${removable ? `<button type="button" class="link" data-remove="${esc(encodeURIComponent(i.text))}">삭제</button>` : ''}
+    </div>`;
+  for (const g of groups) {
+    if (g.key === 'custom') {
+      html += `<form class="box" data-form="custom">
+          <div class="label">${esc(g.title)}</div>
+          ${g.items.map((i) => row(i, true)).join('')}
+          <div class="row" style="margin-top:4px">
+            <input type="text" id="custom-item" maxlength="40" placeholder="예: 물티슈" aria-label="챙길 것 직접 추가" autocomplete="off">
+            <button type="submit" class="btn" style="width:auto">추가</button>
+          </div>
+        </form>`;
+      continue;
+    }
+    html += `<div class="box">
+        <div class="label">${esc(g.title)}</div>
+        ${g.items.map((i) => row(i, false)).join('')}
+        ${g.reason ? `<div class="muted">${esc(g.reason)}</div>` : ''}
+        ${g.note ? `<div class="muted">${esc(g.note)}</div>` : ''}
+      </div>`;
+  }
+  html += '<div class="muted">항목과 기준은 초안이에요(설문 결과로 바뀔 예정).</div>';
+  return html;
+}
+
+// ---------- 5번 ----------
 const ready = (title) => `<h1 class="page-title">${title}</h1><div class="box">준비 중</div>`;
 
 // ---------- 그리기 ----------
@@ -427,7 +655,7 @@ const pagesEl = document.getElementById('pages');
 const pageEls = [...pagesEl.querySelectorAll('.page')];
 
 function render() {
-  const html = { 1: ready('체크리스트'), 2: page2(), 3: page3(), 4: page4(), 5: ready('후기') };
+  const html = { 1: page1(), 2: page2(), 3: page3(), 4: page4(), 5: ready('후기') };
   for (const el of pageEls) {
     const top = el.scrollTop;
     el.innerHTML = html[el.dataset.page];
@@ -466,11 +694,46 @@ document.addEventListener('click', (e) => {
       loadWeather();
     }
     goTo(3);
+    return;
   }
+  // 체크리스트: 직접 추가한 항목 삭제
+  const rm = e.target.closest('[data-remove]');
+  const cur = currentEvent();
+  if (rm && cur) {
+    const text = decodeURIComponent(rm.dataset.remove);
+    const data = checkData(cur);
+    data.custom = data.custom.filter((t) => t !== text);
+    delete data.checked[text];
+    saveCheckData(cur, data);
+    render();
+  }
+});
+// 체크리스트: 직접 추가
+document.addEventListener('submit', (e) => {
+  if (e.target.dataset?.form !== 'custom') return;
+  e.preventDefault();
+  const ev = currentEvent();
+  // 주의: form.elements.item 은 브라우저 기본 함수라서 이름으로 찾지 않고 id 로 찾는다
+  const input = e.target.querySelector('#custom-item');
+  const text = (input?.value || '').trim();
+  if (!ev || !text) { input?.focus(); return; }
+  const data = checkData(ev);
+  if (!data.custom.includes(text)) data.custom.push(text);
+  saveCheckData(ev, data);
+  render();
+  // 다시 그린 뒤 입력 칸에 커서를 돌려놓아 연달아 추가할 수 있게
+  document.getElementById('custom-item')?.focus();
 });
 document.addEventListener('change', (e) => {
   const ev = currentEvent();
-  if (e.target.id === 'arrival') {
+  if (e.target.dataset?.check && ev) {
+    // 체크리스트: 체크하면 행사별로 저장
+    const text = decodeURIComponent(e.target.dataset.check);
+    const data = checkData(ev);
+    if (e.target.checked) data.checked[text] = true; else delete data.checked[text];
+    saveCheckData(ev, data);
+    render();
+  } else if (e.target.id === 'arrival') {
     state.arrival = e.target.value || null;
     store.set('wk:arrival', state.arrival);
     render();

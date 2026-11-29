@@ -67,7 +67,7 @@ body {
 .page-title { font-size: 18px; font-weight: 700; }
 
 /* 컴포넌트 공통 */
-.box, .btn, select, input {
+.box, .btn, select, input[type="time"], input[type="text"] {
   border: 1px solid var(--black);
   padding: var(--pad-y) var(--pad-x);
   background: var(--white);
@@ -80,7 +80,15 @@ body {
 .btn.is-selected { background: var(--black); color: var(--white); }
 .btn.is-selected .muted { color: var(--gray-2); }
 select { appearance: auto; cursor: pointer; }
-input[type="time"] { padding: 8px 12px; }
+input[type="time"], input[type="text"] { padding: 8px 12px; }
+input[type="text"] { flex: 1; min-width: 0; }
+
+/* 체크리스트 항목 */
+.check { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; }
+.check input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin-top: 3px; accent-color: var(--black); }
+.check label { flex: 1; cursor: pointer; }
+.check .why { display: block; }
+.link { border: 0; background: none; font: inherit; font-size: 12px; color: var(--gray-3); text-decoration: underline; cursor: pointer; }
 
 .label { font-size: 12px; color: var(--gray-3); }
 .muted { color: var(--gray-3); font-size: 12px; }
