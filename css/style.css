@@ -76,6 +76,8 @@ body {
   width: 100%;
   text-align: left;
 }
+/* 박스(.box)에만 그림자: #000000 10%, X 0, Y 4px, 흐림 0. 버튼·입력 칸·선택 칸에는 넣지 않는다 */
+.box { box-shadow: 0 4px 0 rgba(0, 0, 0, 0.10); }
 .btn { cursor: pointer; }
 .btn.is-selected { background: var(--black); color: var(--white); }
 .btn.is-selected .muted { color: var(--gray-2); }
