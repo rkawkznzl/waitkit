@@ -3,6 +3,8 @@
 import { callPortal, itemsOf, sendJson, errorPayload } from './_lib/portal.js';
 import { baseCandidates, kstNow, ymd } from './_lib/time.js';
 import { GRID, MID_LAND_REG } from './forecast.js';
+import { ASOS_CANDIDATES, VENUES, distanceKm as venueDistance } from '../data/venues.js';
+import { ASOS_URL } from './observed.js';
 
 const KINTEX = { lat: 37.6688, lon: 126.7454 };
 const K = 'https://apis.data.go.kr/1360000/';
@@ -74,6 +76,28 @@ export default async function handler(req, res) {
     const b = await callPortal(A + 'ArpltnInforInqireSvc/getCtprvnRltmMesureDnsty', { returnType: 'json', numOfRows: 300, pageNo: 1, sidoName: '경기', ver: '1.3' });
     return { names: itemsOf(b).map((s) => s.stationName) };
   });
+
+  // 관측(ASOS 시간자료): 후보 지점마다 실제 호출 + KINTEX와의 거리
+  const probeDate = new URL(req.url, 'http://x').searchParams.get('asosDate') || ymd(new Date(kstNow().getTime() - 3 * 86400000));
+  const pd = probeDate.replace(/-/g, '');
+  out.asos = { date: probeDate, endpoint: ASOS_URL.replace('https://apis.data.go.kr/', ''), stations: {} };
+  for (const s of ASOS_CANDIDATES) {
+    out.asos.stations[s.id] = await probe(async () => {
+      const b = await callPortal(ASOS_URL, {
+        pageNo: 1, numOfRows: 3, dataType: 'JSON', dataCd: 'ASOS', dateCd: 'HR',
+        startDt: pd, startHh: '08', endDt: pd, endHh: '10', stnIds: s.id,
+      });
+      const items = itemsOf(b);
+      return {
+        name: s.name,
+        km: Math.round(venueDistance(VENUES.kintex, s) * 10) / 10,
+        stnNm: items[0]?.stnNm ?? null,
+        rows: items.map((i) => ({ tm: i.tm, ta: i.ta, ws: i.ws, hm: i.hm })),
+        fields: items[0] ? Object.keys(items[0]).length : 0,
+      };
+    });
+  }
+  out.asos.chosen = VENUES.kintex.asos;
 
   sendJson(res, 200, out);
 }
