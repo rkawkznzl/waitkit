@@ -119,3 +119,8 @@ input[type="text"] { flex: 1; min-width: 0; }
   cursor: pointer;
 }
 .nav button.is-active { color: var(--black); font-weight: 700; }
+
+/* 이번엔 두고 가도 돼요: 체크 없음, 회색 작은 목록 */
+.leave { color: var(--gray-3); border-color: var(--gray-2); }
+.leave-item { font-size: 12px; padding: 2px 0; }
+.leave-item .why { display: block; font-size: 11px; }

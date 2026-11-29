@@ -2,6 +2,7 @@
 import { EVENTS } from '../data/events.js';
 import {
   GROUP_TITLES, WEATHER_HOURS_WITHOUT_OPEN, WEATHER_RULES, WAIT_RULES, KIND_LABELS, KIND_ITEMS, COMMON_ITEMS,
+  ITEM_NOTES, LEAVE_RULES, ITEM_LEVELS, COMMON_WHY,
 } from '../data/checklist.js';
 
 const HOURS_TO_SHOW = 6; // 도착 시각부터 1시간 간격으로 보여 줄 시간 수
@@ -399,14 +400,22 @@ function buildChecklist(ev) {
   const seen = new Map();
   const groups = [];
   const group = (key) => { const g = { key, title: GROUP_TITLES[key], items: [], reason: null, note: null }; groups.push(g); return g; };
+  // 같은 물건의 단계(ITEM_LEVELS)는 하나의 열쇠로 묶는다 → 항목이 두 개 생기지 않음
+  const levelOf = (text) => {
+    for (const lv of ITEM_LEVELS) { const rank = lv.indexOf(text); if (rank >= 0) return { key: lv[0], rank }; }
+    return { key: text, rank: 0 };
+  };
+  const entry = (text) => seen.get(levelOf(text).key);
   const add = (g, text, why = '') => {
-    if (seen.has(text)) { // 다른 묶음에 이미 있으면 이유만 덧붙인다
-      const e = seen.get(text);
+    const { key, rank } = levelOf(text);
+    if (seen.has(key)) { // 이미 있으면 이유만 덧붙이고, 더 큰 단계면 이름을 바꾼다
+      const e = seen.get(key);
+      if (rank > e.rank) { e.text = text; e.rank = rank; }
       if (why && !e.why.includes(why)) e.why = e.why ? `${e.why} · ${why}` : why;
       return;
     }
-    const e = { text, why };
-    seen.set(text, e);
+    const e = { text, why, rank };
+    seen.set(key, e);
     g.items.push(e);
   };
 
@@ -433,17 +442,46 @@ function buildChecklist(ev) {
   // 3) 행사 때문에
   const ge = group('event');
   for (const item of KIND_ITEMS[ev.kind] || []) add(ge, item, KIND_LABELS[ev.kind] || ev.kind);
-  for (const item of COMMON_ITEMS) add(ge, item, '모든 행사 공통');
+  for (const item of COMMON_ITEMS) add(ge, item, COMMON_WHY[item] || '모든 행사 공통');
 
   // 4) 지난 기록에서: 같은 series 행사 후기의 '없어서 아쉬웠던 것'
   const gh = group('history');
   const past = reviews().filter((r) => r.series === ev.series);
-  for (const r of past) for (const item of r.answers?.missed || []) add(gh, item, `${r.eventName} 후기: 없어서 아쉬웠음`);
+  for (const r of past) {
+    for (const item of r.answers?.missed || []) {
+      add(gh, item, `${r.eventName} 후기: 없어서 아쉬웠음`);
+      entry(item).fromHistory = true;
+    }
+  }
   if (!gh.items.length) gh.reason = past.length ? '지난 후기에 아쉬웠던 것이 없어요.' : '같은 시리즈의 지난 후기가 없어요.';
 
   // 직접 추가
   const gc = group('custom');
   for (const item of checkData(ev).custom) add(gc, item, '');
+
+  // 설문에서 많이 아쉬워한 물건은 이유 뒤에 한 줄 덧붙임
+  for (const e of seen.values()) {
+    const note = ITEM_NOTES[e.text];
+    if (note && !e.why.includes(note)) e.why = e.why ? `${e.why} · ${note}` : note;
+  }
+
+  // 이번엔 두고 가도 돼요: 날씨를 불러왔을 때만. 체크리스트에 겹치는 항목이 있으면 빼고, 지난 기록이면 그 이유를 붙인다
+  if (ww.ok) {
+    const gl = group('leave');
+    for (const rule of LEAVE_RULES) {
+      if (!rule.when(ww.w)) continue;
+      const overlap = rule.covers.filter((c) => entry(c));
+      if (overlap.length) {
+        for (const c of overlap) {
+          const e = entry(c);
+          if (e.fromHistory && !e.why.includes(rule.historyWhy)) e.why = `${e.why} · ${rule.historyWhy}`;
+        }
+        continue;
+      }
+      gl.items.push({ text: rule.item, why: rule.why(ww.w) });
+    }
+    if (!gl.items.length) groups.pop(); // 두고 갈 게 없으면 묶음을 숨김
+  }
 
   return groups;
 }
@@ -612,7 +650,7 @@ function page1() {
   if (!ev) return html + pickEventBox();
   const groups = buildChecklist(ev);
   const { checked } = checkData(ev);
-  const all = groups.flatMap((g) => g.items);
+  const all = groups.filter((g) => g.key !== 'leave').flatMap((g) => g.items); // '두고 가도 돼요'는 셈에서 뺀다
   const done = all.filter((i) => checked[i.text]).length;
   const open = openInput(ev);
   html += `<div class="box">
@@ -625,6 +663,13 @@ function page1() {
       ${removable ? `<button type="button" class="link" data-remove="${esc(encodeURIComponent(i.text))}">삭제</button>` : ''}
     </div>`;
   for (const g of groups) {
+    if (g.key === 'leave') {
+      html += `<div class="box leave">
+          <div class="label">${esc(g.title)}</div>
+          ${g.items.map((i) => `<div class="leave-item">${esc(i.text)}<span class="why">${esc(i.why)}</span></div>`).join('')}
+        </div>`;
+      continue;
+    }
     if (g.key === 'custom') {
       html += `<form class="box" data-form="custom">
           <div class="label">${esc(g.title)}</div>
@@ -643,7 +688,7 @@ function page1() {
         ${g.note ? `<div class="muted">${esc(g.note)}</div>` : ''}
       </div>`;
   }
-  html += '<div class="muted">항목과 기준은 초안이에요(설문 결과로 바뀔 예정).</div>';
+  html += '<div class="muted">참가자 설문을 반영한 목록이에요. 날씨 기준값은 아직 초안이에요.</div>';
   return html;
 }
 
