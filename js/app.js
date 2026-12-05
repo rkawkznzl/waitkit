@@ -224,13 +224,78 @@ function dLabel(ev) {
   return dDay(ev.startDate);
 }
 function eventBox(ev) {
-  return `<div class="box">
-    <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}</span><span>${esc(dLabel(ev))}</span></div>
-    <div>${esc(eventDateRange(ev))}</div>
-    <div class="muted">${esc(ev.venue || '장소 미정')} · 개장 ${esc(ev.openTime || '미정')}</div>
-    ${officialInfoLines(ev).map((l) => `<div class="muted">${esc(l)}</div>`).join('')}
+  return `<div class="box ev-card">
+    ${posterThumb(ev)}
+    <div class="ev-body">
+      <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}</span><span>${esc(dLabel(ev))}</span></div>
+      <div>${esc(eventDateRange(ev))}</div>
+      <div class="muted">${esc(ev.venue || '장소 미정')} · 개장 ${esc(ev.openTime || '미정')}</div>
+      ${officialInfoLines(ev).map((l) => `<div class="muted">${esc(l)}</div>`).join('')}
+    </div>
   </div>
   <button type="button" class="btn" data-go="4">행사 바꾸기</button>`;
+}
+
+// ---------- 행사 포스터 (킨텍스 이미지 주소를 그대로 보여 줌, 파일은 받지 않음) ----------
+// 찾은 주소는 30일, 찾지 못함은 1일 동안 이 기기에 저장해 두고 서버에 다시 묻지 않는다.
+// 서버에는 한 번에 하나씩 차례로 묻는다(킨텍스에 요청이 몰리지 않게).
+const POSTER_KEEP_FOUND = 30 * 86400000;
+const POSTER_KEEP_NONE = 86400000;
+const posterKey = (id) => `wk:poster:${id}`;
+const posters = {};            // id → { status: 'loading' | 'found' | 'none', url }
+const posterBroken = new Set(); // 이미지 불러오기에 실패한 id(이번 실행 동안 회색 칸)
+const posterQueue = [];
+let posterBusy = false;
+
+function posterState(ev) {
+  if (ev.test) return { status: 'none' }; // 테스트 행사는 포스터 없음
+  if (posters[ev.id]) return posters[ev.id];
+  const saved = store.get(posterKey(ev.id));
+  if (saved && typeof saved.at === 'number') {
+    const keep = saved.found ? POSTER_KEEP_FOUND : POSTER_KEEP_NONE;
+    if (Date.now() - saved.at < keep) {
+      posters[ev.id] = saved.found ? { status: 'found', url: saved.imageUrl } : { status: 'none' };
+      return posters[ev.id];
+    }
+  }
+  posters[ev.id] = { status: 'loading' };
+  posterQueue.push(ev.id);
+  queueMicrotask(runPosterQueue);
+  return posters[ev.id];
+}
+async function runPosterQueue() {
+  if (posterBusy) return;
+  posterBusy = true;
+  while (posterQueue.length) {
+    const id = posterQueue.shift();
+    try {
+      const data = await (await fetch(`/api/poster?id=${encodeURIComponent(id)}`)).json();
+      if (data.found && data.imageUrl) {
+        posters[id] = { status: 'found', url: data.imageUrl };
+        store.set(posterKey(id), { found: true, imageUrl: data.imageUrl, at: Date.now() });
+      } else {
+        posters[id] = { status: 'none' };
+        if (!data.retryable) store.set(posterKey(id), { found: false, at: Date.now() }); // 일시적 실패는 저장하지 않음
+        if (data.reason) console.info('[웨잇킷] 포스터 못 찾음', id, data.reason);
+      }
+    } catch {
+      posters[id] = { status: 'none' }; // 앱 서버 연결 실패: 이번 실행 동안만 회색 칸
+    }
+    render();
+  }
+  posterBusy = false;
+}
+// 64×90 썸네일. 불러오는 중·찾지 못함·이미지 실패·테스트 행사는 같은 크기의 회색 칸에 행사 이름 첫 글자
+function posterThumb(ev) {
+  const p = posterState(ev);
+  if (p.status === 'found' && !posterBroken.has(ev.id)) {
+    return `<img class="poster" src="${esc(p.url)}" alt="${esc(ev.name)} 포스터" width="64" height="90" loading="lazy" referrerpolicy="no-referrer" data-poster-id="${esc(ev.id)}">`;
+  }
+  return posterFallback(ev);
+}
+function posterFallback(ev) {
+  const first = [...String(ev.name || '').trim()][0] || '';
+  return `<div class="poster poster-empty" role="img" aria-label="${esc(ev.name)} 포스터 없음">${esc(first)}</div>`;
 }
 // 행사 카드에는 공식 행사 정보만(행사 데이터에 값이 있을 때만). 후기에서 온 정보는 '지난 기록 보기' 카드로.
 function officialInfoLines(ev) {
@@ -691,10 +756,14 @@ function page4() {
   let html = '<h1 class="page-title">행사 선택</h1>';
   if (!EVENTS.length) return html + '<div class="box">등록된 행사가 없어요.</div>';
   const info = (ev) => `
+        ${posterThumb(ev)}
+        <div class="ev-body">
         <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}${reviews().some((r) => r.eventId === ev.id) ? ' <span class="badge">내 기록 있음</span>' : ''}</span><span>${esc(dLabel(ev))}</span></div>
         <div>${esc(eventDateRange(ev))}</div>
         <div class="muted">${esc(ev.venue || '장소 미정')} · 개장 ${esc(ev.openTime || '미정')} · 주최 ${esc(ev.host || '미정')}</div>
         ${officialInfoLines(ev).map((l) => `<div class="muted">${esc(l)}</div>`).join('')}`;
+  // 카드 = 썸네일 + 본문(info 가 본문을 열어 두므로 여기서 닫는다)
+  const card = (ev, extra = '') => `<div class="ev-card">${info(ev)}${extra}</div></div>`;
 
   // 다가오는 행사(진행 중 포함): 시작일 순
   const upcoming = EVENTS.filter((ev) => !isPast(ev)).sort((a, b) => a.startDate.localeCompare(b.startDate));
@@ -702,9 +771,7 @@ function page4() {
   if (!upcoming.length) html += '<div class="box">다가오는 행사가 없어요.</div>';
   for (const ev of upcoming) {
     const sel = ev.id === state.eventId;
-    html += `<button type="button" class="btn${sel ? ' is-selected' : ''}" data-event="${esc(ev.id)}">${info(ev)}
-        ${sel ? '<div class="muted">선택됨</div>' : ''}
-      </button>`;
+    html += `<button type="button" class="btn${sel ? ' is-selected' : ''}" data-event="${esc(ev.id)}">${card(ev, sel ? '<div class="muted">선택됨</div>' : '')}</button>`;
   }
 
   // 지난 행사: 최근에 끝난 순. 누르면 5번에서 후기 쓰기
@@ -713,9 +780,7 @@ function page4() {
     html += '<div class="label">지난 행사 (누르면 후기 쓰기)</div>';
     for (const ev of past) {
       const done = reviews().some((r) => r.eventId === ev.id);
-      html += `<button type="button" class="btn" data-review-event="${esc(ev.id)}">${info(ev)}
-          <div class="muted">${done ? '후기 있음 · 눌러서 보기·고치기' : '후기 쓰기'}</div>
-        </button>`;
+      html += `<button type="button" class="btn" data-review-event="${esc(ev.id)}">${card(ev, `<div class="muted">${done ? '후기 있음 · 눌러서 보기·고치기' : '후기 쓰기'}</div>`)}</button>`;
     }
   }
   return html;
@@ -1392,6 +1457,15 @@ document.addEventListener('change', (e) => {
   }
 });
 // 5번: 한 줄 메모는 입력할 때마다 답에 넣는다(다시 그리지 않아 커서·저장 버튼 클릭이 끊기지 않음)
+// 포스터 이미지를 불러오지 못하면 같은 크기의 회색 칸으로 바꾼다(이미지 오류는 위로 전달되지 않아 캡처 단계에서 받음)
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (!(img instanceof HTMLImageElement) || !img.dataset.posterId) return;
+  const ev = EVENTS.find((x) => x.id === img.dataset.posterId);
+  posterBroken.add(img.dataset.posterId);
+  console.info('[웨잇킷] 포스터 이미지 불러오기 실패', img.dataset.posterId, img.src);
+  if (ev) img.outerHTML = posterFallback(ev);
+}, true);
 document.addEventListener('input', (e) => {
   const ev = reviewTarget();
   if (!ev) return;
