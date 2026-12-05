@@ -404,8 +404,10 @@ function precipSummary(hourly) {
     const kind = precipOf(h);
     if (last && hr === last.end + 1 && kind === last.kind) last.end = hr; else groups.push({ start: hr, end: hr, kind });
   }
-  const p = (n) => `${String(n).padStart(2, '0')}:00`;
-  const span = (g) => (g.start === g.end ? p(g.start) : `${p(g.start)}~${p(g.end)}`);
+  // 시간대의 끝은 마지막 칸이 끝나는 시각: 08·09·10시 칸 → 08:00~11:00, 13시 한 칸 → 13:00~14:00
+  // 24:00(하루 끝)은 '자정'으로
+  const p = (n) => (n >= 24 ? '자정' : `${String(n).padStart(2, '0')}:00`);
+  const span = (g) => `${p(g.start)}~${p(g.end + 1)}`;
   const kinds = [...new Set(groups.map((g) => g.kind))];
   if (kinds.length === 1 && kinds[0] !== '비/눈') return { label: `${kinds[0]} 있음`, detail: groups.map(span).join(', ') };
   // 비와 눈이 섞이면 제목은 '비·눈 있음', 시간별 종류는 괄호 안에
@@ -509,7 +511,13 @@ function waitWeather(ev) {
       maxFeels: feels.length ? feels.reduce((a, b) => (b.value > a.value ? b : a)) : null,
       range,
       maxPop: topPop ? { value: topPop.pop, time: topPop.time } : null,
-      precip: ps ? { kind: precipKindText(ps.label), detail: ps.detail, hours: rows.filter((h) => precipOf(h)).length } : null,
+      // 대기 시간대 모든 칸에 같은 종류가 오면 '대기 내내'
+      precip: ps ? (() => {
+        const hours = rows.filter((h) => precipOf(h)).length;
+        const kind = precipKindText(ps.label);
+        const all = hours === rows.length && kind !== '비·눈';
+        return { kind, detail: all ? '대기 내내' : ps.detail, hours, all };
+      })() : null,
       snow: rows.some((h) => ['눈', '비/눈'].includes(precipOf(h))),
       maxPcp: top ? { text: top.text, intensity: top.intensity, mm: top.order ?? top.mm ?? 0, time: topRow?.time } : null,
       dust,
@@ -602,7 +610,8 @@ function buildChecklist(ev) {
   const gt = group('wait');
   const wait = waitMinutes(ev);
   if (!openInput(ev)) gt.reason = '개장 시각을 넣으면 골라 드려요.';
-  else if (!state.arrival) gt.reason = '도착 시각을 고르면 골라 드려요.';
+  // 도착 시각 전이면 날씨 묶음의 안내(홈에서 도착 시각을…) 하나만 보여 주고 여기서는 숨긴다
+  else if (!state.arrival) gt.reason = ww.code === 'NO_ARRIVAL' ? null : '도착 시각을 고르면 골라 드려요.';
   else {
     for (const rule of WAIT_RULES) if (wait >= rule.minHours * 60) for (const item of rule.items) add(gt, item, `대기 ${fmtWait(wait)}`);
     if (!gt.items.length) gt.reason = `대기 ${fmtWait(wait)} · 더 챙길 건 없어요.`;
@@ -669,53 +678,47 @@ function page3() {
   const body = page3Body();
   return ev ? body + pastRecordCard(ev) : body;
 }
+// 시점 안내(S-01~05): 지금 날씨를 보고 있는 날짜 기준 D-n. 행사 기간 중이면 '오늘이에요'
+function timingText(ev) {
+  if (isOngoing(ev)) return '오늘이에요. 출발 전에 비 소식만 한 번 더 확인하세요.';
+  const n = dayDiff(todayKst(), weatherDate(ev));
+  if (n <= 0) return '오늘이에요. 출발 전에 비 소식만 한 번 더 확인하세요.';
+  if (n === 1) return '내일이에요. 최신 예보로 체크리스트를 마지막으로 확인하세요.';
+  if (n <= 3) return state.arrival ? '대기 시간대 날씨로 준비물을 골랐어요.' : '이제 대기 시간대 날씨를 볼 수 있어요. 도착 시각을 골라 주세요.';
+  if (n <= 10) return '지금은 하루 날씨만 볼 수 있어요. D-3부터 대기 시간대 날씨로 알려 드려요.';
+  return '날씨는 D-10부터 나와요. 그 전엔 지난 회차 기록으로 준비해 보세요.';
+}
+const timingBox = (ev) => `<div class="box timing">${esc(timingText(ev))}</div>`;
+
+// 홈 순서: 행사 카드 → 시점 안내 → 날짜 → 언제 도착하나요? → 결론(대기 중 비 소식) → 대기 시간대 표 → 하루 날씨(작게) → 지난 회차
 function page3Body() {
   const ev = currentEvent();
   let html = ''; // 홈은 화면 제목 없이 행사 카드가 맨 위
   if (state.notice) html += `<div class="box muted">${esc(state.notice)}</div>`;
   if (!ev) return html + pickEventBox();
-  html += eventBox(ev) + dateBox(ev);
-  if (state.loading && !state.forecast) return html + '<div class="box">날씨를 불러오는 중…</div>';
-
   const r = state.forecast;
-  // 날씨를 못 불러와도 도착·개장 시각은 고를 수 있게 둔다(체크리스트 대기 시간 계산용)
-  if (!r?.data) return html + failBox('날씨', r?.error) + arrivalBox(ALL_HOURS) + openBox(ev);
-  const d = r.data;
+  const d = r?.data;
+  const times = d && d.type !== 'mid' ? d.hourly.map((h) => h.time) : ALL_HOURS;
+  html += eventBox(ev) + timingBox(ev) + dateBox(ev)
+    + '<div class="section-title">언제 도착하나요?</div>' + arrivalBox(times) + openBox(ev);
+  if (state.loading && !r) return html + '<div class="box">날씨를 불러오는 중…</div>';
+  if (!d) return html + failBox('날씨', r?.error);
 
   if (d.type === 'mid') {
     const x = d.day;
     const pop = x.rnSt !== null ? `${x.rnSt}%` : `오전 ${orInfo(x.rnStAm, '%')} · 오후 ${orInfo(x.rnStPm, '%')}`;
     const wf = x.wf ?? (x.wfAm || x.wfPm ? `오전 ${x.wfAm ?? '정보 없음'} · 오후 ${x.wfPm ?? '정보 없음'}` : '정보 없음');
-    return html + `<div class="box">
+    return html + rainBox(ev) + `<div class="box small">
         <div class="label">${esc(fmtDate(d.date))} 하루 날씨</div>
         <div class="strong">${esc(tempRange(x.taMin, x.taMax))}</div>
         <div>강수확률 ${esc(pop)}</div>
         <div>하늘 ${esc(wf)}</div>
         ${updatedLine(d.issuedAt)}
         ${staleNote(r, d.issuedAt)}
-      </div>
-      ${rainBox(ev)}${arrivalBox(ALL_HOURS)}${openBox(ev)}`;
+      </div>`;
   }
 
-  // 단기예보: 하루 날씨
-  const refTime = state.arrival || ev.openTime || '12:00';
-  const ref = d.hourly.find((h) => h.time === refTime) || d.hourly.find((h) => h.time >= refTime) || d.hourly[0];
-  const pops = d.hourly.map((h) => h.pop).filter((v) => v !== null);
-  const topPcp = maxPcp(d.hourly);
-  const rain = precipSummary(d.hourly);
-  html += `<div class="box">
-      <div class="label">${esc(fmtDate(d.date))} 하루 날씨</div>
-      <div class="strong">${esc(orInfo(ref?.tmp, '°'))} · ${esc(ref?.weather || '정보 없음')}</div>
-      <div class="muted">${esc(ref?.time || '')} 기준</div>
-      <div>${esc(tempRange(d.daily.tmn, d.daily.tmx))}</div>
-      <div>${rain ? `${esc(precipKindText(rain.label))}: ${esc(rain.detail)}` : '비·눈 없음'}</div>
-      <div>${pops.length ? `강수확률 최대 ${Math.max(...pops)}%` : '강수확률 정보 없음'}</div>
-      ${topPcp ? `<div>강수량 최대 시간당 ${esc(pcpText(topPcp))}</div>` : ''}
-      ${updatedLine(d.issuedAt)}
-      ${staleNote(r, d.issuedAt)}
-    </div>`;
-  html += arrivalBox(d.hourly.map((h) => h.time)) + openBox(ev) + rainBox(ev);
-
+  html += rainBox(ev);
   if (state.arrival) {
     const rows = hoursFrom(d.hourly, state.arrival);
     html += `<div class="box">
@@ -727,6 +730,32 @@ function page3Body() {
         ${shortageNote(rows)}
       </div>`;
   }
+
+  // 하루 날씨(단기예보)
+  const refTime = state.arrival || ev.openTime || '12:00';
+  const ref = d.hourly.find((h) => h.time === refTime) || d.hourly.find((h) => h.time >= refTime) || d.hourly[0];
+  const pops = d.hourly.map((h) => h.pop).filter((v) => v !== null);
+  const topPcp = maxPcp(d.hourly);
+  const rain = precipSummary(d.hourly);
+  // 결론 카드와 같은 시간대만 담은 비 줄이면 숨김
+  const win = state.arrival ? precipSummary(waitRows(ev, d.hourly).rows) : null;
+  const sameRain = rain && win && rain.label === win.label && rain.detail === win.detail;
+  // 최저·최고 중 하나라도 없으면(저녁 등) 그날 남은 시간별 예보로, 그것도 없으면 숨김
+  const temps = d.hourly.map((h) => h.tmp).filter((v) => v !== null);
+  const range = !isNil(d.daily.tmn) && !isNil(d.daily.tmx)
+    ? tempRange(d.daily.tmn, d.daily.tmx)
+    : temps.length ? `남은 시간 ${Math.min(...temps)}° ~ ${Math.max(...temps)}°` : null;
+  html += `<div class="box small">
+      <div class="label">${esc(fmtDate(d.date))} 하루 날씨</div>
+      <div class="strong">${esc(orInfo(ref?.tmp, '°'))} · ${esc(ref?.weather || '정보 없음')}</div>
+      <div class="muted">${esc(ref?.time || '')} 날씨</div>
+      ${range ? `<div>${esc(range)}</div>` : ''}
+      ${sameRain ? '' : `<div>${rain ? `${esc(precipKindText(rain.label))}: ${esc(rain.detail)}` : '비·눈 없음'}</div>`}
+      <div>${pops.length ? `강수확률 최대 ${Math.max(...pops)}%` : '강수확률 정보 없음'}</div>
+      ${topPcp ? `<div>강수량 최대 시간당 ${esc(pcpText(topPcp))}</div>` : ''}
+      ${updatedLine(d.issuedAt)}
+      ${staleNote(r, d.issuedAt)}
+    </div>`;
   return html;
 }
 
@@ -843,6 +872,7 @@ function page1() {
   html += `<div class="box">
       <div class="row"><span class="strong">${esc(ev.name)}${testTag(ev)}</span><span class="strong">${done} / ${all.length} 챙김</span></div>
       <div class="muted">${esc(fmtDate(weatherDate(ev)))} · ${state.arrival ? `${esc(state.arrival)} 도착` : '도착 미정'} · ${open ? `${esc(open)} 개장` : '개장 미정'}</div>
+      <div class="timing" style="margin-top:4px">${esc(timingText(ev))}</div>
     </div>`;
   // 체크 상태는 저장 값(i.text)으로, 화면에는 itemLabel 로 바꾼 이름을 보여 준다
   const row = (i, removable) => `<div class="check">
@@ -869,15 +899,49 @@ function page1() {
         </form>`;
       continue;
     }
+    // 보여 줄 항목·안내가 하나도 없으면 묶음을 숨긴다(도착 시각 전 '대기 시간' 묶음 등)
+    if (!g.items.length && !g.reason && !g.note && !g.retry) continue;
+    // 같은 이유를 가진 항목끼리 모으고, 그 이유는 작은 소제목으로 한 번만
+    const buckets = bucketByReason(g.items).map((b) => (b.head
+      ? `<div class="subhead">${esc(b.head)}</div>${b.items.map((i) => row(i, false)).join('')}`
+      : b.items.map((i) => row(i, false)).join(''))).join('');
     html += `<div class="box">
         <div class="label">${esc(g.title)}</div>
-        ${g.items.map((i) => row(i, false)).join('')}
+        ${buckets}
         ${g.reason ? `<div class="muted">${esc(g.reason)}</div>` : ''}
         ${g.retry ? retryButton('data-retry="weather"') : ''}
         ${g.note ? `<div class="muted">${esc(g.note)}</div>` : ''}
       </div>`;
   }
   return html;
+}
+
+// 묶음 안 중복 줄이기: 이유를 ' · '로 나눈 조각 중, 첫 조각이 2개 이상 항목에 같으면 그 항목들을 한 칸으로 모은다.
+// 모은 칸의 모든 항목에 공통인 조각은 소제목으로 한 번만, 항목마다 다른 조각은 항목에 남긴다.
+function bucketByReason(items) {
+  const parts = items.map((i) => (i.why ? i.why.split(' · ') : []));
+  const count = new Map();
+  parts.forEach((ps) => new Set(ps).forEach((p) => count.set(p, (count.get(p) || 0) + 1)));
+  const buckets = [];
+  const byKey = new Map();
+  items.forEach((_, k) => {
+    const first = parts[k][0];
+    if (first && count.get(first) >= 2) {
+      let b = byKey.get(first);
+      if (!b) { b = { key: first, members: [] }; byKey.set(first, b); buckets.push(b); }
+      b.members.push(k);
+    } else {
+      buckets.push({ key: null, members: [k] });
+    }
+  });
+  return buckets.map((b) => {
+    if (!b.key || b.members.length < 2) return { head: null, items: b.members.map((k) => items[k]) };
+    const common = parts[b.members[0]].filter((p) => b.members.every((k) => parts[k].includes(p)));
+    return {
+      head: common.join(' · '),
+      items: b.members.map((k) => ({ ...items[k], why: parts[k].filter((p) => !common.includes(p)).join(' · ') })),
+    };
+  });
 }
 
 // ---------- 5번: 후기 작성 + 내 기록 ----------

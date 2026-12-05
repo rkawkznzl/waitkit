@@ -99,7 +99,8 @@ export const WEATHER_RULES = [
     when: (w) => (w.maxPcp && w.maxPcp.mm >= 3) || (w.precip && w.precip.hours >= 3),
     // 홈 '대기 중 비 소식'의 우비 둘째 줄과 같은 문장
     why: (w) => [
-      w.precip && `${w.precip.detail} ${w.precip.kind}${w.precip.hours ? ` ${w.precip.hours}시간` : ''}`,
+      // 대기 시간대 내내 오면 "대기 내내 비", 아니면 "08:00~11:00 비 3시간"
+      w.precip && (w.precip.all ? `대기 내내 ${w.precip.kind}` : `${w.precip.detail} ${w.precip.kind}${w.precip.hours ? ` ${w.precip.hours}시간` : ''}`),
       w.maxPcp && `시간당 ${w.maxPcp.text}${w.maxPcp.intensity ? ` (${w.maxPcp.intensity})` : ''}`,
     ].filter(Boolean).join(' · '),
   },

@@ -5,6 +5,7 @@
 
 - **배포 주소:** https://waitkit-omega.vercel.app
 - **GitHub:** https://github.com/rkawkznzl/waitkit
+- **발표용 테스트 날짜:** 주소 뒤에 `?testDay=5`처럼 붙이면 테스트 행사만 오늘+5일(D-5)이 돼요(0~30, 값이 없으면 D-2).
 
 ---
 

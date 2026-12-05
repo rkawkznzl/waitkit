@@ -12,8 +12,18 @@ function kstDatePlus(n) {
   return d.toISOString().slice(0, 10);
 }
 
-// 테스트 행사: 실제 행사가 3일보다 멀 때도 시간별 날씨를 확인하기 위한 용도. 날짜는 항상 오늘+2일.
-const TEST_DATE = kstDatePlus(2);
+// 테스트 행사: 실제 행사가 3일보다 멀 때도 시간별 날씨를 확인하기 위한 용도. 날짜는 기본 오늘+2일.
+// 확인·발표용: 브라우저 주소에 ?testDay=5 처럼 붙이면 테스트 행사만 오늘+5일이 된다(0~30). 값이 없거나 틀리면 오늘+2일.
+// 실제 행사와 서버(이 파일을 읽는 api/poster.js)에는 영향이 없다.
+function testDayOffset() {
+  try {
+    if (typeof location === 'undefined') return 2;
+    const v = new URLSearchParams(location.search).get('testDay');
+    const n = Number(v);
+    return v !== null && v !== '' && Number.isInteger(n) && n >= 0 && n <= 30 ? n : 2;
+  } catch { return 2; }
+}
+const TEST_DATE = kstDatePlus(testDayOffset());
 const TEST_EVENT = {
   id: 'test-event',
   name: '테스트 행사',
