@@ -3,7 +3,7 @@
 야외 대기를 앞둔 게임·서브컬처 행사 참가자가, 출발 전에 KINTEX의 대기 시간대 날씨를 확인하도록 돕는 앱이에요.
 공공데이터포털 API(기상청 단기·중기예보, 에어코리아)에서 **실제 데이터**를 불러와 보여 줘요.
 
-- **배포 주소:** https://waitkit-○○.vercel.app
+- **배포 주소:** https://waitkit-omega.vercel.app
 - **GitHub:** https://github.com/rkawkznzl/waitkit
 
 ---
