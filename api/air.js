@@ -44,14 +44,14 @@ async function getForecast(date) {
     }
     const key = code === 'PM10' ? 'pm10' : 'pm25';
     if (!found) {
-      out[key] = { grade: null, reason: '이 날짜 예보는 아직 나오지 않았어요(보통 이틀 전 오후 5시부터 나와요).' };
+      out[key] = { grade: null, reason: '이 날 예보는 보통 이틀 전 오후 5시쯤 나와요.' };
       continue;
     }
     const part = String(found.informGrade || '').split(',').map((s) => s.trim()).find((s) => s.startsWith(REGION));
     const grade = part ? part.split(':')[1]?.trim() || null : null;
     out[key] = grade
       ? { grade, issuedAt: found.dataTime }
-      : { grade: null, issuedAt: found.dataTime, reason: '행사장 지역의 예보 등급이 없어요.' };
+      : { grade: null, issuedAt: found.dataTime, reason: '이 지역 예보 정보가 없어요.' };
   }
   return out;
 }

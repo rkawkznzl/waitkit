@@ -43,7 +43,7 @@ export default async function handler(req, res) {
   if (kstNow() < avail) {
     return sendJson(res, 200, {
       ok: false, date, station,
-      error: { code: 'NOT_YET', message: `관측 기록은 ${fmtAvail(avail)} 이후 채워져요.`, availableAt: fmtAvail(avail) },
+      error: { code: 'NOT_YET', message: `실제 기온은 ${fmtAvail(avail)} 이후에 볼 수 있어요.`, availableAt: fmtAvail(avail) },
     });
   }
 

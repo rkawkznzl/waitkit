@@ -6,20 +6,31 @@
 
 // 묶음 제목 (화면에 이 순서로 나온다)
 export const GROUP_TITLES = {
-  weather: '날씨 때문에',
-  wait: '대기 시간 때문에',
-  event: '행사 때문에',
-  history: '지난 기록에서',
+  weather: '날씨',
+  wait: '대기 시간',
+  event: '행사',
+  history: '지난 회차',
   custom: '직접 추가',
   leave: '이번엔 두고 가도 돼요',
 };
 
 // 물: 평소엔 작은 생수(모든 행사 공통), 대기 3시간 이상이거나 더위면 같은 항목이 '물 500ml 이상'으로 바뀐다
+// base 글자는 체크 상태·후기 답에 저장되는 값이라 바꾸지 않는다. 화면 이름은 아래 ITEM_LABELS 로 바꾼다.
 export const WATER = {
   base: '작은 생수(줄에서 마실 양 · 음료 반입 규정은 행사 공지 확인)',
-  baseWhy: '줄에서 벗어나 사기 어려워요',
+  baseWhy: '대기 중엔 사러 가기 어려워요',
   more: '물 500ml 이상',
 };
+
+// 저장 값(항목 이름) → 화면에 보이는 이름. 저장 값은 그대로 두어 예전 체크 상태·후기가 이어진다.
+export const ITEM_LABELS = {
+  [WATER.base]: '작은 생수 (음료 반입은 행사 공지 확인)',
+};
+export const itemLabel = (text) => ITEM_LABELS[text] || text;
+
+// 미세먼지 종류 → 화면 이름
+const DUST_NAME = { 'PM10': '미세먼지', 'PM2.5': '초미세먼지' };
+const dustWhy = (w) => `${DUST_NAME[w.dust.type] || w.dust.type} 예보 '${w.dust.grade}'`;
 
 // 같은 물건의 단계(가벼운 것 → 더 챙길 것). 여러 규칙에서 들어와도 한 항목으로 합쳐지고, 더 뒤쪽 이름으로 보인다.
 export const ITEM_LEVELS = [
@@ -48,45 +59,49 @@ export const WEATHER_HOURS_WITHOUT_OPEN = 6;
 //    w.dust      { grade, type }        미세먼지 예보 등급(PM10·PM2.5 중 나쁜 쪽)
 //  when: 이 조건이면 항목을 넣는다 / why: 항목 옆에 작은 글씨로 보여 줄 이유
 // ---------------------------------------------------------------------
-const deg = (f) => `${f.kind} ${f.value}°${f.time ? `(${f.time})` : ''}`;
+// 기온 이유: "최저 체감 8.2° (08:00)" / 중기예보는 "최저 기온 1° (하루)"
+const at = (f) => (f.time ? ` (${String(f.time).startsWith('하루') ? '하루' : f.time})` : '');
+const low = (f) => `최저 ${f.kind} ${f.value}°${at(f)}`;
+const high = (f) => `최고 ${f.kind} ${f.value}°${at(f)}`;
 const DUST_BAD = ['나쁨', '매우나쁨'];
 
 export const WEATHER_RULES = [
   {
     items: ['붙이는 핫팩·손난로 2개 이상', '방한 장갑', '목도리·넥워머', '두꺼운 패딩'],
     when: (w) => w.minFeels && w.minFeels.value <= -5,
-    why: (w) => `가장 낮은 ${deg(w.minFeels)}`,
+    why: (w) => low(w.minFeels),
   },
   {
     items: ['핫팩', '패딩·두꺼운 겉옷'],
     when: (w) => w.minFeels && w.minFeels.value > -5 && w.minFeels.value <= 5,
-    why: (w) => `가장 낮은 ${deg(w.minFeels)}`,
+    why: (w) => low(w.minFeels),
   },
   {
     items: ['가벼운 겉옷'],
     when: (w) => w.minFeels && w.minFeels.value > 5 && w.minFeels.value <= 12,
-    why: (w) => `가장 낮은 ${deg(w.minFeels)}`,
+    why: (w) => low(w.minFeels),
   },
   {
     items: ['벗고 입기 쉬운 겹옷'],
     when: (w) => w.range && w.range.max - w.range.min >= 10,
-    why: (w) => `최고 ${w.range.max}° · 최저 ${w.range.min}°, 일교차 ${w.range.max - w.range.min}°`,
+    why: (w) => `일교차 ${w.range.max - w.range.min}° (${w.range.min}° ~ ${w.range.max}°)`,
   },
   {
     items: ['우산'],
     when: (w) => (w.maxPop && w.maxPop.value >= 40) || w.precip,
     why: (w) => [
       w.precip && `${w.precip.detail} ${w.precip.kind}`,
-      w.maxPop && w.maxPop.value >= 40 && `강수확률 ${w.maxPop.value}%${w.maxPop.time ? `(${w.maxPop.time})` : ''}`,
-    ].filter(Boolean).join(', '),
+      w.maxPop && w.maxPop.value >= 40 && `강수확률 ${w.maxPop.value}%${w.maxPop.time ? ` (${w.maxPop.time})` : ''}`,
+    ].filter(Boolean).join(' · '),
   },
   {
     items: ['우비', '가방 방수 커버·지퍼백'],
     when: (w) => (w.maxPcp && w.maxPcp.mm >= 3) || (w.precip && w.precip.hours >= 3),
+    // 홈 '대기 중 비 소식'의 우비 둘째 줄과 같은 문장
     why: (w) => [
-      w.precip && `${w.precip.detail} ${w.precip.kind}${w.precip.hours >= 3 ? ` ${w.precip.hours}시간` : ''}`,
-      w.maxPcp && `시간당 ${w.maxPcp.text}${w.maxPcp.intensity ? `(${w.maxPcp.intensity})` : ''}`,
-    ].filter(Boolean).join(', '),
+      w.precip && `${w.precip.detail} ${w.precip.kind}${w.precip.hours ? ` ${w.precip.hours}시간` : ''}`,
+      w.maxPcp && `시간당 ${w.maxPcp.text}${w.maxPcp.intensity ? ` (${w.maxPcp.intensity})` : ''}`,
+    ].filter(Boolean).join(' · '),
   },
   {
     items: ['미끄럼 덜한 신발', '여벌 양말'],
@@ -96,12 +111,12 @@ export const WEATHER_RULES = [
   {
     items: [WATER.more, '모자·양산', '휴대용 선풍기'],
     when: (w) => w.maxFeels && w.maxFeels.value >= 28,
-    why: (w) => `가장 높은 ${deg(w.maxFeels)}`,
+    why: (w) => high(w.maxFeels),
   },
   {
     items: ['KF94 마스크'],
     when: (w) => w.dust && DUST_BAD.includes(w.dust.grade),
-    why: (w) => `미세먼지 예보 ${w.dust.type} '${w.dust.grade}'`,
+    why: dustWhy,
   },
 ];
 
@@ -141,29 +156,29 @@ export const LEAVE_RULES = [
   {
     item: '우산·우비',
     when: (w) => !w.precip && w.maxPop && w.maxPop.value < 20,
-    why: (w) => `대기 중 비·눈 없음, 강수확률 최대 ${w.maxPop.value}%`,
+    why: (w) => `대기 중 비·눈 없음 · 강수확률 최대 ${w.maxPop.value}%`,
     covers: ['우산', '우비'],
-    historyWhy: '비 소식은 없지만 지난번에 아쉬웠어요',
+    historyWhy: '비 소식은 없지만 지난 회차에 아쉬웠어요',
   },
   {
     item: '핫팩·두꺼운 패딩',
     when: (w) => w.minFeels && w.minFeels.value > 12,
-    why: (w) => `가장 낮은 ${deg(w.minFeels)}`,
+    why: (w) => low(w.minFeels),
     covers: ['핫팩', '붙이는 핫팩·손난로 2개 이상', '패딩·두꺼운 겉옷', '두꺼운 패딩'],
-    historyWhy: '날씨는 따뜻하지만 지난번에 아쉬웠어요',
+    historyWhy: '따뜻한 예보지만 지난 회차에 아쉬웠어요',
   },
   {
     item: '휴대용 선풍기',
     when: (w) => w.maxFeels && w.maxFeels.value < 25,
-    why: (w) => `가장 높은 ${deg(w.maxFeels)}`,
+    why: (w) => high(w.maxFeels),
     covers: ['휴대용 선풍기'],
-    historyWhy: '덥지 않을 예보지만 지난번에 아쉬웠어요',
+    historyWhy: '덥지 않은 예보지만 지난 회차에 아쉬웠어요',
   },
   {
     item: 'KF94 마스크(민감하지 않다면)',
     when: (w) => w.dust && ['좋음', '보통'].includes(w.dust.grade),
-    why: (w) => `미세먼지 예보 ${w.dust.type} '${w.dust.grade}'`,
+    why: dustWhy,
     covers: ['KF94 마스크'],
-    historyWhy: '미세먼지 예보는 괜찮지만 지난번에 아쉬웠어요',
+    historyWhy: '미세먼지 예보는 괜찮지만 지난 회차에 아쉬웠어요',
   },
 ];

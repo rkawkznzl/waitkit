@@ -10,6 +10,12 @@ import { WATER } from './checklist.js';
 // hideWhen: (answers) => true 면 질문을 숨기고 필수에서도 뺀다
 // short: 지난 후기를 한 줄로 보여 줄 때 쓰는 짧은 글자
 
+// 보기 저장 값 → 화면에 보이는 이름. 저장 값은 그대로 두어 예전 후기와 판단 로직(야외 대기 여부 등)이 이어진다.
+export const OPTION_LABELS = {
+  '야외에서는 서지 않았다': '야외 대기 없음',
+  '실내에서는 서지 않았다': '실내 대기 없음',
+};
+
 const WAIT_OPTIONS = ['30분 미만', '30분~1시간', '1~2시간', '2~3시간', '3~5시간', '5시간 이상'];
 
 // hideWhen(answers, event): 두 번째 인자로 행사 정보를 받는다(여러 날 행사 여부 등)
@@ -17,7 +23,7 @@ export const QUESTIONS = [
   {
     id: 'visitDate',
     label: '어느 날 다녀왔나요?',
-    help: '그날의 관측 기온을 함께 기록해요.',
+    help: '그날 실제 기온을 함께 기록해요.',
     type: 'single',
     required: true,
     optionsFrom: 'eventDays', // 행사 기간의 날짜들
@@ -40,7 +46,7 @@ export const QUESTIONS = [
   },
   {
     id: 'outdoorWait',
-    label: '야외에서 줄 선 시간은 모두 합쳐 어느 정도였나요?',
+    label: '야외 대기 시간은 모두 합쳐 얼마나 됐나요?',
     help: '천막·지붕 아래라도 건물 밖이면 야외예요.',
     type: 'single',
     required: true,
@@ -48,7 +54,7 @@ export const QUESTIONS = [
   },
   {
     id: 'outdoorPlace',
-    label: '야외에서 기다린 곳은?',
+    label: '야외 대기 장소는?',
     type: 'single',
     required: false,
     options: ['지붕 없는 곳', '천막·지붕 아래'],
@@ -56,7 +62,7 @@ export const QUESTIONS = [
   },
   {
     id: 'indoorWait',
-    label: '실내에서 줄 선 시간은?',
+    label: '실내 대기 시간은?',
     help: '입장 후 굿즈·체험 줄도 포함해요.',
     type: 'single',
     required: true,
@@ -78,7 +84,7 @@ export const QUESTIONS = [
   },
   {
     id: 'felt',
-    label: '대기 중 몸으로 느낀 날씨는?',
+    label: '대기 중 날씨는 어땠나요?',
     type: 'single',
     required: true,
     options: ['너무 추웠다', '조금 추웠다', '괜찮았다', '조금 더웠다', '너무 더웠다'],

@@ -154,3 +154,6 @@ input[type="text"] { flex: 1; min-width: 0; }
 .btn.is-selected .poster { border-color: var(--white); }
 /* 행사 카드 오른쪽 상태 칸(D-7, 진행 중, 종료)은 꺾이지 않게 */
 .ev-body .row > span:last-child { flex: none; white-space: nowrap; }
+/* 오류 ① '다시 시도' 버튼, 지난 행사 카드의 '후기 쓰기/보기' 버튼 모양 */
+.btn-inline { width: auto; display: inline-block; margin-top: 6px; padding: 6px 12px; }
+.chip-btn { display: inline-block; margin-top: 6px; border: 1px solid currentColor; padding: 2px 10px; font-size: 13px; }
