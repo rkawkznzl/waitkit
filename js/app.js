@@ -190,9 +190,28 @@ function failBox(title, error) {
   if (FRIENDLY_ERRORS[error?.code]) return `<div class="box"><div class="label">${esc(title)}</div><div>${esc(friendlyError(error))}</div></div>`;
   return `<div class="box"><div class="label">${esc(title)}</div><div class="strong">확인 불가</div><div class="muted">이유: ${esc(friendlyError(error))}</div></div>`;
 }
+// 화면에는 출처(기관 이름)를 쓰지 않고 '언제 값인지'만 작게: "11/30 02시 업데이트"
+// 출처·기준 설명은 docs/출처-기록.md 에 정리
+function fmtHour(s) { // "2026-11-30 02:00" 또는 "2026-11-29 17시 발표" → "11/30 02시"
+  const m = String(s || '').match(/^\d{4}-(\d{2})-(\d{2}) (\d{2})/);
+  return m ? `${Number(m[1])}/${Number(m[2])} ${m[3]}시` : '';
+}
+const fmtUpdated = (s) => (fmtHour(s) ? `${fmtHour(s)} 업데이트` : '');
+function updatedLine(issued) {
+  const t = fmtUpdated(issued);
+  return t ? `<div class="muted">${esc(t)}</div>` : '';
+}
+// 체감이 기온과 같을 때 짧은 이유
+function shortFeelsNote(h) {
+  const note = h.feels?.note || '';
+  if (/여름/.test(note)) return '* 25°보다 낮아 기온과 같아요';
+  if (/값이 없어/.test(note)) return '* 바람·습도 값이 없어 기온과 같아요';
+  if (h.tmp !== null && h.tmp > 10) return '* 10°보다 높아 기온과 같아요';
+  return '* 바람이 약해 기온과 같아요';
+}
 function staleNote(result, issued) {
   if (!result?.stale) return '';
-  return `<div class="muted">최신 값을 불러오지 못해 마지막으로 받은 값을 보여 줘요${issued ? ` (${esc(issued)} 발표)` : ''}. 이유: ${esc(result.error?.message || '')}</div>`;
+  return `<div class="muted">최신 값을 불러오지 못해 마지막으로 받은 값을 보여 줘요${fmtUpdated(issued) ? ` (${esc(fmtUpdated(issued))})` : ''}. 이유: ${esc(result.error?.message || '')}</div>`;
 }
 function pickEventBox() {
   return `<div class="box">행사를 아직 고르지 않았어요.</div>
@@ -465,7 +484,8 @@ function buildChecklist(ev) {
   if (!ww.ok) gw.reason = ww.reason;
   else {
     for (const rule of WEATHER_RULES) if (rule.when(ww.w)) for (const item of rule.items) add(gw, item, rule.why(ww.w));
-    gw.note = `${ww.label} 기준 · ${ww.source}`;
+    const upd = fmtUpdated(state.forecast?.data?.issuedAt);
+    gw.note = `판단 시간대: ${ww.label}${upd ? ` · ${upd}` : ''}${state.forecast?.stale ? ' · 마지막으로 받은 예보' : ''}`;
     if (!gw.items.length) gw.reason = '날씨 때문에 더 챙길 것은 없어요.';
   }
 
@@ -562,7 +582,7 @@ function page3Body() {
         <div class="strong">최저 ${esc(orNone(x.taMin, '°C'))} / 최고 ${esc(orNone(x.taMax, '°C'))}</div>
         <div>강수확률 ${esc(pop)}</div>
         <div>하늘 ${esc(wf)}</div>
-        <div class="muted">${esc(d.source)} · ${esc(d.issuedAt)} 발표</div>
+        ${updatedLine(d.issuedAt)}
         ${staleNote(r, d.issuedAt)}
       </div>
       <div class="box">D-3부터 시간별 날씨 제공</div>
@@ -578,12 +598,12 @@ function page3Body() {
   html += `<div class="box">
       <div class="label">${esc(fmtDate(d.date))} 날씨 요약</div>
       <div class="strong">${esc(orNone(ref?.tmp, '°C'))} · ${esc(ref?.weather || '없음')}</div>
-      <div class="muted">${esc(ref?.time || '')} 기준</div>
+      <div class="muted">${esc(ref?.time || '')}</div>
       <div>최고 ${esc(orNone(d.daily.tmx, '°C'))} / 최저 ${esc(orNone(d.daily.tmn, '°C'))}</div>
       <div>하루 ${rain ? `${esc(rain.label)} (${esc(rain.detail)})` : '비·눈 없음'}</div>
       <div>하루 최대 강수확률 ${pops.length ? `${Math.max(...pops)}%` : '없음'}</div>
       <div>하루 최대 시간당 강수량 ${topPcp ? esc(pcpText(topPcp)) : '강수없음'}</div>
-      <div class="muted">${esc(d.source)} · ${esc(d.issuedAt)} 발표</div>
+      ${updatedLine(d.issuedAt)}
       ${staleNote(r, d.issuedAt)}
     </div>`;
   html += arrivalBox(d.hourly.map((h) => h.time)) + openBox(ev) + rainBox(ev);
@@ -597,7 +617,6 @@ function page3Body() {
           ${rows.map((h) => `<div class="tr"><span>${esc(h.time)}</span><span>${esc(orNone(h.tmp, '°'))}</span><span>${esc(h.weather || '없음')}</span><span>${esc(orNone(h.pop, '%'))}</span><span>${esc(pcpText(h.pcp))}</span></div>`).join('')}
         </div>
         ${shortageNote(rows)}
-        <div class="muted">강도: 기상청 시간당 강수량 기준 3mm 미만 약함 · 3~15mm 보통 · 15~30mm 강함 · 30mm 이상 매우 강함</div>
       </div>`;
   }
   return html;
@@ -618,7 +637,7 @@ function page2() {
   else {
     const d = r.data;
     const rows = hoursFrom(d.hourly, state.arrival);
-    const methods = [...new Set(rows.map((h) => h.feels.method))];
+    const sameAsTemp = rows.find((h) => h.feels.method === 'none'); // 체감 계산 조건 밖 → 기온과 같음
     html += `<div class="box">
         <div class="label">${esc(state.arrival)}부터 1시간 간격</div>
         <div class="table cols-4">
@@ -626,9 +645,8 @@ function page2() {
           ${rows.map((h) => `<div class="tr"><span>${esc(h.time)}</span><span>${esc(orNone(h.reh, '%'))}</span><span>${esc(orNone(h.wsd, 'm/s'))}</span><span>${esc(orNone(h.feels.value, '°C'))}${h.feels.method === 'none' ? '*' : ''}</span></div>`).join('')}
         </div>
         ${shortageNote(rows)}
-        <div class="muted">체감온도: 기상청 ${methods.includes('summer') ? '여름철 공식(기온+습도)' : '겨울철 공식(기온+풍속)'}으로 계산</div>
-        ${methods.includes('none') ? `<div class="muted">* ${esc(rows.find((h) => h.feels.method === 'none').feels.note)}</div>` : ''}
-        <div class="muted">${esc(d.source)} · ${esc(d.issuedAt)} 발표</div>
+        ${sameAsTemp ? `<div class="muted">${esc(shortFeelsNote(sameAsTemp))}</div>` : ''}
+        ${updatedLine(d.issuedAt)}
         ${staleNote(r, d.issuedAt)}
       </div>`;
   }
@@ -647,20 +665,21 @@ function page2() {
         <div class="label">미세먼지 하루 예보 · ${esc(fmtDate(weatherDate(ev)))}</div>
         <div>PM10 <b>${g(x.pm10)}</b> · PM2.5 <b>${g(x.pm25)}</b></div>
         ${reason ? `<div class="muted">${esc(reason)}</div>` : ''}
-        <div class="muted">기준: 에어코리아 대기질 예보, ${esc(x.region)} 권역 하루 등급${issued ? ` · ${esc(issued)}` : ''}</div>
+        ${updatedLine(issued)}
         ${f.stale ? `<div class="muted">최신 값을 불러오지 못해 마지막으로 받은 값이에요. 이유: ${esc(f.error?.message || '')}</div>` : ''}
       </div>`;
   }
   const c = air?.current;
-  if (!c?.data) html += failBox('미세먼지 현재 측정값', c?.error);
+  if (!c?.data) html += failBox('지금 미세먼지', c?.error);
   else {
     const x = c.data;
     const v = (p, unit) => (p.value === null ? '측정값 없음' : `${p.value}${unit}${p.grade ? ` (${p.grade})` : ''}`);
+    const measured = String(x.dataTime || '').match(/^\d{4}-(\d{2})-(\d{2}) (\d{2}:\d{2})/);
     html += `<div class="box">
-        <div class="label">미세먼지 현재 측정값 · ${esc(x.station)} 측정소</div>
+        <div class="label">지금 미세먼지</div>
         <div>PM10 <b>${esc(v(x.pm10, '㎍/㎥'))}</b></div>
         <div>PM2.5 <b>${esc(v(x.pm25, '㎍/㎥'))}</b></div>
-        <div class="muted">기준: ${esc(x.dataTime)} 1시간 측정값(지금 값이며 행사 날짜 예보가 아니에요). 등급 PM10 좋음 0~30 · 보통 31~80 · 나쁨 81~150 · 매우나쁨 151 이상 / PM2.5 좋음 0~15 · 보통 16~35 · 나쁨 36~75 · 매우나쁨 76 이상</div>
+        <div class="muted">${measured ? `${Number(measured[1])}/${Number(measured[2])} ${measured[3]} 측정 · ` : ''}행사 날 예보가 아닌 지금 값이에요</div>
         ${c.stale ? `<div class="muted">최신 값을 불러오지 못해 마지막으로 받은 값이에요. 이유: ${esc(c.error?.message || '')}</div>` : ''}
       </div>`;
   }
@@ -747,7 +766,6 @@ function page1() {
         ${g.note ? `<div class="muted">${esc(g.note)}</div>` : ''}
       </div>`;
   }
-  html += '<div class="muted">참가자 설문을 반영한 목록이에요. 날씨 기준값은 아직 초안이에요.</div>';
   return html;
 }
 
@@ -791,11 +809,7 @@ function optionsOf(q, ev) {
 }
 // 보기 글자(날짜는 보기 좋게)
 const optionLabel = (q, v) => (q.optionsFrom === 'eventDays' ? fmtDate(v) : v);
-function fmtIssued(s) { // "2026-11-30 02:00" → "11/30 02시 발표"
-  const m = String(s || '').match(/^\d{4}-(\d{2})-(\d{2}) (\d{2})/);
-  return m ? `${Number(m[1])}/${Number(m[2])} ${m[3]}시 발표` : String(s || '');
-}
-// 내 기록 한 줄: "예보 체감 2° · 관측 기온 3°(서울 관측소) · 느낌: 조금 추웠다" — 없는 값은 '기록 없음'
+// 내 기록 한 줄: "예보 기온 2° · 관측 기온 0.9° · 느낌: 조금 추웠다" — 없는 값은 '기록 없음'
 // 한 줄은 비교와 같이 기온 대 기온. 체감은 펼쳤을 때만 보여 준다.
 function forecastShort(f) {
   if (!f) return '예보 기록 없음';
@@ -883,13 +897,13 @@ function page5() {
     if (open) {
       html += '<div class="rec-body">';
       if (f) {
-        html += `<div class="muted">마지막으로 본 예보 · ${esc(fmtIssued(f.issuedAt))} (${esc(f.source || '')})</div>
-          <div>${esc(f.label)} 기준</div>
+        html += `<div class="muted">마지막으로 본 예보${fmtHour(f.issuedAt) ? ` · ${esc(fmtHour(f.issuedAt))}` : ''}</div>
+          <div>${esc(f.label)}</div>
           <div>최저 기온 ${f.minTa !== null && f.minTa !== undefined ? `${esc(f.minTa)}°` : '기록 없음'}${f.minFeels ? (f.minFeels.kind === '체감' ? ` · 체감 최저 ${esc(f.minFeels.value)}°${f.minFeels.time ? `(${esc(f.minFeels.time)})` : ''}` : ' · 체감은 계산 조건 밖') : ''}</div>
           <div>최대 강수확률 ${f.maxPop ? `${esc(f.maxPop.value)}%` : '값 없음'}</div>
           <div>${f.precip ? `${esc(f.precip.kind)} ${esc(f.precip.detail)}` : '비·눈 없음'}</div>`;
       } else {
-        html += '<div class="muted">예보 기록 없음 (이 기기에서 이 행사의 예보를 본 적이 없어요)</div>';
+        html += '<div class="muted">예보 기록 없음</div>';
       }
       html += observedBlock(r);
       for (const q of QUESTIONS) {
@@ -1035,19 +1049,16 @@ function observedBlock(r) {
   const o = r.observed;
   let html = '<div class="label" style="margin-top:6px">관측 기록</div>';
   if (!o) return `${html}<div class="muted">관측 기록을 불러오는 중이에요.</div>`;
-  if (o.status !== 'ok') return `${html}<div class="muted">${esc(o.message)}</div>${o.station ? `<div class="muted">${esc(o.station.label)}</div>` : ''}`;
-  const day = o.day ? `하루 ${o.day.min}~${o.day.max}°(정시 관측 기준)` : '하루 기온 기록 없음';
+  // 관측소 이름·거리, 주변 관측소 범위, 정시 관측 기준, 계산한 시간대 설명은 화면에서 빼고 docs/출처-기록.md 에 기록
+  if (o.status !== 'ok') return `${html}<div class="muted">${esc(o.message)}</div>`;
+  const day = o.day ? `하루 ${o.day.min}~${o.day.max}°` : '하루 기온 기록 없음';
   if (o.noOutdoor) {
     html += `<div>야외 대기 없음 · ${esc(day)}</div>`;
   } else if (o.window) {
-    html += `<div>${esc(fmtDate(o.date))} ${esc(o.window.label)} 기온 최저 ${o.minTa ?? '기록 없음'}°${esc(feelsPart(o.minFeels).replace('체감 ', '체감 최저 '))} · ${esc(day)}</div>
-      <div class="muted">계산한 시간대: ${esc(o.window.label)} (${esc(o.window.basis)})${o.window.overnight ? ' · 전날 밤 도착도 05시부터 계산' : ''}</div>`;
+    html += `<div>${esc(fmtDate(o.date))} ${esc(o.window.label)} 기온 최저 ${o.minTa ?? '기록 없음'}°${esc(feelsPart(o.minFeels).replace('체감 ', '체감 최저 '))} · ${esc(day)}</div>`;
   } else {
     html += `<div>${esc(day)}</div><div class="muted">도착 시각 답이 없어 대기 시간대는 계산하지 않았어요.</div>`;
   }
-  html += `<div class="muted">${esc(o.station.label)}</div>`;
-  const rg = o.window ? o.neighbors?.windowMinTa : o.neighbors?.dayMin;
-  if (rg) html += `<div class="muted">주변 관측소 범위 ${esc(nRange(rg))} (${esc(rg.stations.map((s) => s.name).join('·'))}, ${o.window ? '같은 시간대 최저 기온' : '하루 최저'})</div>`;
   return html;
 }
 
@@ -1095,20 +1106,17 @@ function obsHeadline(o) {
   return '그날 기온 기록 없음';
 }
 // 체감 표시: 체감 계산 조건 밖이면(=기온 그대로) 같은 숫자를 두 번 쓰지 않는다
-const feelsPart = (f) => (!f ? '' : f.kind === '체감' ? `, 체감 ${f.value}°` : ', 체감은 계산 조건 밖');
-// 펼친 내용의 그날 날씨 줄들(관측 기준·관측소 이름·주변 범위 포함)
+const feelsPart = (f) => (!f ? '' : f.kind === '체감' ? `, 체감 ${f.value}°` : ', 체감은 기온과 같아요');
+// 펼친 내용의 그날 날씨 줄(관측소 이름·거리·주변 범위는 화면에서 빼고 docs/출처-기록.md 에 기록)
 function obsLines(o) {
   if (!o) return ['관측 기록을 불러오는 중이에요.'];
-  if (o.status !== 'ok') return [o.message, o.station?.label].filter(Boolean);
-  const day = o.day ? `하루 ${o.day.min}~${o.day.max}°(정시 관측 기준)` : '하루 기온 기록 없음';
+  if (o.status !== 'ok') return [o.message].filter(Boolean);
+  const day = o.day ? `하루 ${o.day.min}~${o.day.max}°` : '하루 기온 기록 없음';
   const lines = [];
   if (o.noOutdoor) lines.push(`야외 대기 없음 · ${day}`);
   else if (o.window) {
     lines.push(`${o.window.label} 기온 ${o.minTa ?? '기록 없음'}°${feelsPart(o.minFeels)} · ${day}`);
   } else lines.push(day);
-  lines.push(o.station.label);
-  const rg = o.window ? o.neighbors?.windowMinTa : o.neighbors?.dayMin;
-  if (rg) lines.push(`주변 관측소 범위 ${rg.min}° ~ ${rg.max}° (${rg.stations.map((s) => s.name).join('·')})`);
   return lines;
 }
 function recordDetail(r) {
@@ -1155,16 +1163,16 @@ function compareBlock(ev, r) {
   }
   const d = f.data;
   const pastDay = o.day?.min ?? null;
-  const pastDayNote = `지난번: ${fmtDate(o.date)} 하루 최저 기온 ${pastDay}°(정시 관측, ${o.station.label})`;
+  const pastDayNote = `지난번 실제: ${fmtDate(o.date)} 하루 최저 기온 ${pastDay}°`;
   // 중기예보: 하루 최저기온 vs 지난번 하루 최저 기온
   if (d.type === 'mid') {
     if (d.day.taMin === null || pastDay === null) return cannot('하루 최저 기온 값이 없어 비교할 수 없어요.');
-    return out(diffSentence('하루 최저 기온 기준 ', d.day.taMin, pastDay), `이번: ${fmtDate(d.date)} 최저기온 ${d.day.taMin}°(중기예보 ${fmtIssued(d.issuedAt)})`, pastDayNote);
+    return out(diffSentence('하루 최저 기온 기준 ', d.day.taMin, pastDay), `이번 예보: ${fmtDate(d.date)} 최저 기온 ${d.day.taMin}°`, pastDayNote);
   }
   // 단기예보: 하루 최저 기온(TMN, 없으면 시간별 예보 최저)
   const temps = d.hourly.map((h) => h.tmp).filter((v) => v !== null);
   const nowDay = d.daily.tmn ?? (temps.length ? Math.min(...temps) : null);
-  const nowDayNote = `이번: ${fmtDate(d.date)} 하루 최저 기온 ${nowDay}°(단기예보 ${d.daily.tmn !== null ? '최저기온' : '시간별 예보 중 최저'}, ${fmtIssued(d.issuedAt)})`;
+  const nowDayNote = `이번 예보: ${fmtDate(d.date)} 하루 최저 기온 ${nowDay}°`;
   const dayCompare = (...extra) => (nowDay === null || pastDay === null
     ? cannot('하루 최저 기온 값이 없어 비교할 수 없어요.')
     : out(diffSentence('하루 최저 기온 기준 ', nowDay, pastDay), ...extra, nowDayNote, pastDayNote));
@@ -1176,11 +1184,11 @@ function compareBlock(ev, r) {
   const rows = waitRows(ev, d.hourly).rows.filter((h) => h.tmp !== null);
   if (!rows.length) return dayCompare('이번 대기 시간대 기온 값이 없어 하루 최저 기온으로 비교해요.');
   const nowTa = Math.min(...rows.map((h) => h.tmp));
-  const feelsRef = (f) => (!f ? '없음' : f.kind === '체감' ? `${f.value}°` : '계산 조건 밖');
+  const feelsRef = (f) => (!f ? '없음' : f.kind === '체감' ? `${f.value}°` : '기온과 같음');
   return out(
     diffSentence('대기 시간대 최저 기온 기준 ', nowTa, o.minTa),
-    `이번: ${ww.label} 최저 기온 ${nowTa}°(${d.source} ${fmtIssued(d.issuedAt)})`,
-    `지난번: ${fmtDate(o.date)} ${o.window.label} 최저 기온 ${o.minTa}°(정시 관측, ${o.station.label})`,
+    `이번 예보: ${ww.label} 최저 기온 ${nowTa}°`,
+    `지난번 실제: ${fmtDate(o.date)} ${o.window.label} 최저 기온 ${o.minTa}°`,
     `참고 체감: 이번 ${feelsRef(ww.w.minFeels)} · 지난번 ${feelsRef(o.minFeels)}`,
   );
 }
