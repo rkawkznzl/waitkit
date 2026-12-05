@@ -8,7 +8,7 @@ import {
   ITEM_NOTES, LEAVE_RULES, ITEM_LEVELS, COMMON_WHY, itemLabel,
 } from '../data/checklist.js';
 
-const HOURS_TO_SHOW = 6; // 도착 시각부터 1시간 간격으로 보여 줄 시간 수
+const HOURS_TO_SHOW = 6; // 표: 도착 시각부터 이 시간 수와 겹치는 예보 칸을 보여 준다
 const START_PAGE = 3;
 
 // ---------- 저장(localStorage) ----------
@@ -340,11 +340,39 @@ function dateBox(ev) {
       </select>
     </label>`;
 }
-function hoursFrom(hourly, arrival) {
-  return hourly.filter((h) => h.time >= arrival).slice(0, HOURS_TO_SHOW);
+// ---------- 예보 칸의 간격 (docs/예보-간격.md) ----------
+// 기상청 단기예보는 오늘~D-2는 1시간, D-3은 3시간 간격으로 온다.
+// 칸 하나 = "그 시각부터 다음 칸 시각까지". 그날 마지막 칸은 앞 칸과 같은 간격, 칸이 하나뿐이면 1시간.
+const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+const fmtMin = (m) => (m >= 1440 ? '자정' : `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`);
+const cellCache = new WeakMap();
+function cellsOf(hourly) {
+  if (cellCache.has(hourly)) return cellCache.get(hourly);
+  const starts = hourly.map((h) => toMin(h.time));
+  const cells = hourly.map((h, i) => {
+    const step = i < hourly.length - 1 ? starts[i + 1] - starts[i] : i > 0 ? starts[i] - starts[i - 1] : 60;
+    return { ...h, start: starts[i], end: starts[i] + step };
+  });
+  cellCache.set(hourly, cells);
+  return cells;
 }
-// 도착 시각: 단기예보면 그날 예보가 있는 시각, 아니면 00~23시
-function arrivalBox(times) {
+// 이유 속 시각: 1시간 칸은 "08:00", 더 긴 칸은 범위 "06:00~09:00"
+const cellTime = (h) => (h.end - h.start > 60 ? `${fmtMin(h.start)}~${fmtMin(h.end)}` : h.time);
+// 표 제목의 간격: "1시간 간격" / "3시간 간격" (섞이면 "1~3시간 간격")
+function stepText(rows) {
+  const steps = [...new Set(rows.map((h) => (h.end - h.start) / 60))].sort((a, b) => a - b);
+  return `${steps.length > 1 ? `${steps[0]}~${steps.at(-1)}` : steps[0]}시간 간격`;
+}
+// [from, to) 분과 겹치는 칸
+const overlapping = (cells, from, to) => cells.filter((h) => h.start < to && h.end > from);
+// 표: 도착 시각부터 HOURS_TO_SHOW 시간과 겹치는 칸
+function hoursFrom(hourly, arrival) {
+  const from = toMin(arrival);
+  return overlapping(cellsOf(hourly), from, from + HOURS_TO_SHOW * 60);
+}
+// 도착 시각: 날짜와 상관없이 00~23시, 1시간 단위
+function arrivalBox() {
+  const times = ALL_HOURS;
   const opts = times.map((t) => `<option value="${esc(t)}"${t === state.arrival ? ' selected' : ''}>${esc(t)}</option>`).join('');
   return `<label class="box" style="display:block">
       <div class="label">도착 시각</div>
@@ -374,8 +402,12 @@ function pastOpenHint(ev) {
   const r = previousReviews(ev).find((x) => /^\d{2}:\d{2}$/.test(x.answers?.openTime || ''));
   return r ? `지난 회차 개장 ${r.answers.openTime} (내 기록)` : '';
 }
+// 예보가 도착+6시간을 다 덮지 못할 때: 실제로 덮는 시간으로 판단(1시간 칸이면 칸 수와 같다)
 function shortageNote(rows) {
-  return rows.length < HOURS_TO_SHOW ? `<div class="muted">예보가 ${esc(rows.at(-1)?.time || '')}까지만 나와 ${rows.length}시간만 보여요.</div>` : '';
+  if (!rows.length) return '';
+  const from = toMin(state.arrival);
+  const covered = Math.round((Math.min(rows.at(-1).end, from + HOURS_TO_SHOW * 60) - from) / 60);
+  return covered < HOURS_TO_SHOW ? `<div class="muted">예보가 ${esc(rows.at(-1).time)}까지만 나와 ${covered}시간만 보여요.</div>` : '';
 }
 // 표 칸의 강수량: 강도 괄호 없이, 비가 없으면 '–'
 function pcpCell(p) {
@@ -393,25 +425,26 @@ function precipOf(h) {
   if (h.precip !== undefined) return h.precip;
   return h.pty && h.pty !== '0' ? h.weather : null; // 예전에 저장된 응답 대비
 }
-// 이어지는 같은 종류의 시간을 묶는다 → { label: '비 있음', detail: '13:00~17:00' }
-function precipSummary(hourly) {
-  const wet = hourly.filter((h) => precipOf(h));
+// 이어지는 같은 종류의 칸을 묶는다 → { label: '비 있음', detail: '13:00~17:00', minutes }
+// cells: cellsOf 로 만든 칸(시작·끝 분). clip 이 있으면 그 범위 [from, to) 안으로 잘라서 보여 주고 센다.
+function precipSummary(cells, clip = null) {
+  const wet = cells.filter((h) => precipOf(h));
   if (!wet.length) return null;
-  const groups = [];
+  let groups = [];
   for (const h of wet) {
     const last = groups.at(-1);
-    const hr = Number(h.time.slice(0, 2));
     const kind = precipOf(h);
-    if (last && hr === last.end + 1 && kind === last.kind) last.end = hr; else groups.push({ start: hr, end: hr, kind });
+    if (last && h.start === last.end && kind === last.kind) last.end = h.end; else groups.push({ start: h.start, end: h.end, kind });
   }
-  // 시간대의 끝은 마지막 칸이 끝나는 시각: 08·09·10시 칸 → 08:00~11:00, 13시 한 칸 → 13:00~14:00
-  // 24:00(하루 끝)은 '자정'으로
-  const p = (n) => (n >= 24 ? '자정' : `${String(n).padStart(2, '0')}:00`);
-  const span = (g) => `${p(g.start)}~${p(g.end + 1)}`;
+  if (clip) groups = groups.map((g) => ({ ...g, start: Math.max(g.start, clip.from), end: Math.min(g.end, clip.to) })).filter((g) => g.end > g.start);
+  if (!groups.length) return null;
+  // 시간대의 끝은 마지막 칸이 끝나는 시각(마지막 칸 + 그 칸의 간격): 08·09·10시 칸 → 08:00~11:00. 하루 끝은 '자정'
+  const span = (g) => `${fmtMin(g.start)}~${fmtMin(g.end)}`;
+  const minutes = groups.reduce((s, g) => s + g.end - g.start, 0);
   const kinds = [...new Set(groups.map((g) => g.kind))];
-  if (kinds.length === 1 && kinds[0] !== '비/눈') return { label: `${kinds[0]} 있음`, detail: groups.map(span).join(', ') };
+  if (kinds.length === 1 && kinds[0] !== '비/눈') return { label: `${kinds[0]} 있음`, detail: groups.map(span).join(', '), minutes };
   // 비와 눈이 섞이면 제목은 '비·눈 있음', 시간별 종류는 괄호 안에
-  return { label: '비·눈 있음', detail: groups.map((g) => `${span(g)} ${g.kind}`).join(', ') };
+  return { label: '비·눈 있음', detail: groups.map((g) => `${span(g)} ${g.kind}`).join(', '), minutes };
 }
 // 가장 많은 시간의 강수량(원본 글자 그대로). 비교에는 서버가 준 내부 순위(order)만 쓴다
 function maxPcp(hourly) {
@@ -422,19 +455,18 @@ function maxPcp(hourly) {
 
 // ---------- 대기 시간대 날씨 요약 (메인 '비 있음'·우산/우비 한 줄·체크리스트가 함께 쓴다) ----------
 // 대기 시간대 = 도착 ~ 개장(개장 시각이 있을 때), 없으면 도착부터 WEATHER_HOURS_WITHOUT_OPEN 시간
+// rows = 대기 시간대와 겹치는 칸 전부(3시간 칸이면 도착 전에 시작한 칸도 포함)
+// clip = 비 시간대·비 시간을 셀 범위(분). 정각 단위로 넓혀서, 1시간 칸인 날은 예전 결과와 똑같다
+//   (개장 10:30 → 10시 칸까지 = 11:00).
 function waitRows(ev, hourly) {
+  const cells = cellsOf(hourly);
   const open = openInput(ev);
   const wait = waitMinutes(ev);
-  if (open && wait > 0) {
-    return { rows: hourly.filter((h) => h.time >= state.arrival && h.time < open), label: `${state.arrival}~${open} 대기` };
-  }
-  if (open && wait === 0) {
-    return { rows: hourly.filter((h) => h.time >= state.arrival).slice(0, 1), label: `${state.arrival} 도착 (개장 후)` };
-  }
-  return {
-    rows: hourly.filter((h) => h.time >= state.arrival).slice(0, WEATHER_HOURS_WITHOUT_OPEN),
-    label: `${state.arrival}부터 ${WEATHER_HOURS_WITHOUT_OPEN}시간 (개장 시각 미정)`,
-  };
+  const from = toMin(state.arrival);
+  const pick = (to, label) => ({ rows: overlapping(cells, from, to), clip: { from, to }, label });
+  if (open && wait > 0) return pick(Math.ceil(toMin(open) / 60) * 60, `${state.arrival}~${open} 대기`);
+  if (open && wait === 0) return pick(from + 60, `${state.arrival} 도착 (개장 후)`);
+  return pick(from + WEATHER_HOURS_WITHOUT_OPEN * 60, `${state.arrival}부터 ${WEATHER_HOURS_WITHOUT_OPEN}시간 (개장 시각 미정)`);
 }
 const GRADE_ORDER = ['좋음', '보통', '나쁨', '매우나쁨'];
 function dustSummary() {
@@ -486,14 +518,20 @@ function waitWeather(ev) {
   }
 
   if (!state.arrival) return { ok: false, code: 'NO_ARRIVAL', reason: '홈에서 도착 시각을 고르면 대기 중 날씨로 골라 드려요.' };
-  const { rows, label } = waitRows(ev, d.hourly);
-  if (!rows.length) return { ok: false, code: 'NO_ROWS', reason: `${label} 예보는 아직 나오기 전이에요.` };
+  const { rows, label, clip } = waitRows(ev, d.hourly);
+  if (!rows.length) {
+    // 오늘, 이미 지나간 시간대(남은 예보 칸보다 앞)를 골랐을 때
+    const first = cellsOf(d.hourly)[0];
+    if (d.date === todayKst() && first && clip.to <= first.start) return { ok: false, code: 'PAST', reason: '이미 지난 시간대라 예보가 없어요.' };
+    return { ok: false, code: 'NO_ROWS', reason: `${label} 예보는 아직 나오기 전이에요.` };
+  }
 
   const feels = rows.filter((h) => h.feels?.value !== null && h.feels?.value !== undefined)
-    .map((h) => ({ value: h.feels.value, time: h.time, kind: h.feels.method === 'none' ? '기온' : '체감' }));
+    .map((h) => ({ value: h.feels.value, time: cellTime(h), kind: h.feels.method === 'none' ? '기온' : '체감' }));
   const pops = rows.filter((h) => h.pop !== null);
   const topPop = pops.length ? pops.reduce((a, b) => (b.pop > a.pop ? b : a)) : null;
-  const ps = precipSummary(rows);
+  // 비 시간대·비 시간은 대기 시간대 안으로 잘라서(과하게 챙기지 않게)
+  const ps = precipSummary(rows, clip);
   const top = maxPcp(rows);
   const topRow = top && rows.find((h) => h.pcp === top);
   // 일교차: 기상청 최고·최저(TMX·TMN). 없으면 그날 시간별 기온에서
@@ -510,16 +548,16 @@ function waitWeather(ev) {
       minFeels: feels.length ? feels.reduce((a, b) => (b.value < a.value ? b : a)) : null,
       maxFeels: feels.length ? feels.reduce((a, b) => (b.value > a.value ? b : a)) : null,
       range,
-      maxPop: topPop ? { value: topPop.pop, time: topPop.time } : null,
-      // 대기 시간대 모든 칸에 같은 종류가 오면 '대기 내내'
+      maxPop: topPop ? { value: topPop.pop, time: cellTime(topPop) } : null,
+      // 대기 시간대 모든 칸에 같은 종류가 오면 '대기 내내'. 비 시간 = 대기 시간대와 실제로 겹치는 시간
       precip: ps ? (() => {
-        const hours = rows.filter((h) => precipOf(h)).length;
+        const hours = Math.round(ps.minutes / 60);
         const kind = precipKindText(ps.label);
-        const all = hours === rows.length && kind !== '비·눈';
+        const all = rows.every((h) => precipOf(h)) && kind !== '비·눈';
         return { kind, detail: all ? '대기 내내' : ps.detail, hours, all };
       })() : null,
       snow: rows.some((h) => ['눈', '비/눈'].includes(precipOf(h))),
-      maxPcp: top ? { text: top.text, intensity: top.intensity, mm: top.order ?? top.mm ?? 0, time: topRow?.time } : null,
+      maxPcp: top ? { text: top.text, intensity: top.intensity, mm: top.order ?? top.mm ?? 0, time: topRow ? cellTime(topRow) : undefined } : null,
       dust,
     },
   };
@@ -698,9 +736,8 @@ function page3Body() {
   if (!ev) return html + pickEventBox();
   const r = state.forecast;
   const d = r?.data;
-  const times = d && d.type !== 'mid' ? d.hourly.map((h) => h.time) : ALL_HOURS;
   html += eventBox(ev) + timingBox(ev) + dateBox(ev)
-    + '<div class="section-title">언제 도착하나요?</div>' + arrivalBox(times) + openBox(ev);
+    + '<div class="section-title">언제 도착하나요?</div>' + arrivalBox() + openBox(ev);
   if (state.loading && !r) return html + '<div class="box">날씨를 불러오는 중…</div>';
   if (!d) return html + failBox('날씨', r?.error);
 
@@ -719,10 +756,12 @@ function page3Body() {
   }
 
   html += rainBox(ev);
-  if (state.arrival) {
-    const rows = hoursFrom(d.hourly, state.arrival);
+  // 오늘 이미 지난 시간대를 골랐으면 표도 숨긴다(결론 카드에 '이미 지난 시간대' 안내)
+  const tableRows = state.arrival && waitWeather(ev).code !== 'PAST' ? hoursFrom(d.hourly, state.arrival) : [];
+  if (tableRows.length) {
+    const rows = tableRows;
     html += `<div class="box">
-        <div class="label">대기 시간대 날씨 · 1시간 간격</div>
+        <div class="label">대기 시간대 날씨 · ${esc(stepText(rows))}</div>
         <div class="table cols-5">
           <div class="tr th"><span>시각</span><span>기온</span><span>하늘</span><span>강수확률</span><span>강수량</span></div>
           ${rows.map((h) => `<div class="tr"><span>${esc(h.time)}</span><span>${esc(cell(h.tmp, '°'))}</span><span>${esc(h.weather || '–')}</span><span>${esc(cell(h.pop, '%'))}</span><span>${esc(pcpCell(h.pcp))}</span></div>`).join('')}
@@ -733,12 +772,16 @@ function page3Body() {
 
   // 하루 날씨(단기예보)
   const refTime = state.arrival || ev.openTime || '12:00';
-  const ref = d.hourly.find((h) => h.time === refTime) || d.hourly.find((h) => h.time >= refTime) || d.hourly[0];
+  // 기준 시각이 들어 있는 칸(3시간 칸이면 06:00~09:00), 없으면 그 뒤 첫 칸, 그것도 없으면 첫 칸
+  const cells = cellsOf(d.hourly);
+  const rt = toMin(refTime);
+  const ref = cells.find((h) => h.start <= rt && rt < h.end) || cells.find((h) => h.start >= rt) || cells[0];
   const pops = d.hourly.map((h) => h.pop).filter((v) => v !== null);
   const topPcp = maxPcp(d.hourly);
-  const rain = precipSummary(d.hourly);
+  const rain = precipSummary(cells); // 하루 날씨의 비 줄은 칸 범위 그대로
   // 결론 카드와 같은 시간대만 담은 비 줄이면 숨김
-  const win = state.arrival ? precipSummary(waitRows(ev, d.hourly).rows) : null;
+  const wr = state.arrival ? waitRows(ev, d.hourly) : null;
+  const win = wr ? precipSummary(wr.rows, wr.clip) : null;
   const sameRain = rain && win && rain.label === win.label && rain.detail === win.detail;
   // 최저·최고 중 하나라도 없으면(저녁 등) 그날 남은 시간별 예보로, 그것도 없으면 숨김
   const temps = d.hourly.map((h) => h.tmp).filter((v) => v !== null);
@@ -748,7 +791,7 @@ function page3Body() {
   html += `<div class="box small">
       <div class="label">${esc(fmtDate(d.date))} 하루 날씨</div>
       <div class="strong">${esc(orInfo(ref?.tmp, '°'))} · ${esc(ref?.weather || '정보 없음')}</div>
-      <div class="muted">${esc(ref?.time || '')} 날씨</div>
+      <div class="muted">${esc(ref ? cellTime(ref) : '')} 날씨</div>
       ${range ? `<div>${esc(range)}</div>` : ''}
       ${sameRain ? '' : `<div>${rain ? `${esc(precipKindText(rain.label))}: ${esc(rain.detail)}` : '비·눈 없음'}</div>`}
       <div>${pops.length ? `강수확률 최대 ${Math.max(...pops)}%` : '강수확률 정보 없음'}</div>
@@ -773,10 +816,14 @@ function page2() {
   else if (!state.arrival) html += '<div class="box">홈에서 도착 시각을 고르면 대기 시간대로 보여 드려요.</div>';
   else {
     const d = r.data;
-    const rows = hoursFrom(d.hourly, state.arrival);
+    const past = waitWeather(currentEvent());
+    const rows = past.code === 'PAST' ? [] : hoursFrom(d.hourly, state.arrival);
+    // 고른 시각에 예보 칸이 없으면(오늘 이미 지난 시간대 등) 표 대신 이유 한 줄
+    const ww = rows.length ? null : past;
     const sameAsTemp = rows.find((h) => h.feels.method === 'none'); // 체감 계산 조건 밖 → 기온과 같음
-    html += `<div class="box">
-        <div class="label">대기 시간대 · 1시간 간격</div>
+    if (ww) html += `<div class="box">${esc(ww.ok ? '대기 시간대 예보가 없어요.' : ww.reason)}</div>`;
+    else html += `<div class="box">
+        <div class="label">대기 시간대 · ${esc(stepText(rows))}</div>
         <div class="table cols-4">
           <div class="tr th"><span>시각</span><span>습도</span><span>바람</span><span>체감</span></div>
           ${rows.map((h) => `<div class="tr"><span>${esc(h.time)}</span><span>${esc(cell(h.reh, '%'))}</span><span>${esc(cell(h.wsd, 'm/s'))}</span><span>${esc(cell(h.feels.value, '°'))}${h.feels.method === 'none' && !isNil(h.feels.value) ? '*' : ''}</span></div>`).join('')}
